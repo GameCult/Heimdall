@@ -263,10 +263,10 @@ person an app has invited (see the invite grant below).
   `LinkRefusal` and the code `identity_not_linked` or `link_initiator_mismatch`.
 - Invite grant. An app whose profile sets `mayGrantFirstLogin` (only `bifrost`)
   may start `mode: "sign_in"` with `firstLoginGrant: "invite"`, saying it has
-  invited this person. The start must carry that app's own secret; any other
-  caller, any other app, any other mode, or any other value is
-  `400 first_login_grant_refused` (a Bifrost start without the secret is still
-  `401 app_auth_required`). The grant rides only in the signed state
+  invited this person. The start must carry that app's own secret: any other
+  caller, including a public start, is `401 app_auth_required`. An app whose
+  profile may not grant, any other mode, or any other value is
+  `400 first_login_grant_refused`. The grant rides only in the signed state
   (`first_login_grant`), so nothing a browser sends can set it, and the state
   stays single-use. At the callback a `sub` no account holds, under a grant,
   mints one account with that identity linked, and audits

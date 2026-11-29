@@ -608,13 +608,13 @@ describe("an invite grant lets Bifrost's sign-in start mint the first Google acc
       expect(res.statusCode, JSON.stringify(headers)).toBeGreaterThanOrEqual(400);
       expect(res.json().authorizationUrl).toBeUndefined();
     }
-    // An app that does not require a caller is still refused by the grant gate itself.
+    // An app that does not require a caller is still refused: a grant is a start only the app itself may make.
     const open = await app.inject({
       method: "POST",
       url: "/v1/oauth/discord/start",
       payload: { appSlug: "repixelizer", mode: "sign_in", returnTo: "https://repixelizer.gamecult.org/app/", firstLoginGrant: "invite" },
     });
-    expect([open.statusCode, open.json().error]).toEqual([400, "first_login_grant_refused"]);
+    expect([open.statusCode, open.json().error]).toEqual([401, "app_auth_required"]);
     expect(accountCount(store)).toBe(0);
   });
 

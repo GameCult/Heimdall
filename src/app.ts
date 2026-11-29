@@ -829,19 +829,14 @@ export async function startOAuthFlow(
   if (options?.trustedBrowserAttemptId && handoff.kind === "browser_completion") {
     handoff = { kind: "browser_completion", attemptId: options.trustedBrowserAttemptId };
   }
-  if ((entitlementPolicy || profile.startRequiresAppCaller || (input.mode === "connect" && input.connection !== undefined)) && (!isAppCaller(caller) || caller.appSlug !== profile.slug)) {
+  if ((entitlementPolicy || profile.startRequiresAppCaller || input.firstLoginGrant !== undefined || (input.mode === "connect" && input.connection !== undefined)) && (!isAppCaller(caller) || caller.appSlug !== profile.slug)) {
     return { statusCode: 401, body: { error: "app_auth_required" } };
   }
 
-  // A grant is the app's word that it invited this person: only the authenticated app caller of a profile that may grant, and only on sign_in.
-  // After the app-secret gate, so a caller without the secret learns nothing about what a grant needs.
+  // A grant is the app's word that it invited this person: the app-caller gate above has already admitted only the profile's own app,
+  // and a caller without the secret learns nothing about what a grant needs. Here: only a profile that may grant, only on sign_in.
   if (input.firstLoginGrant !== undefined) {
-    const grantAllowed =
-      input.firstLoginGrant === "invite" &&
-      input.mode === "sign_in" &&
-      profile.mayGrantFirstLogin === true &&
-      isAppCaller(caller) && caller.appSlug === profile.slug;
-    if (!grantAllowed) {
+    if (!(input.firstLoginGrant === "invite" && input.mode === "sign_in" && profile.mayGrantFirstLogin === true)) {
       return {
         statusCode: 400,
         body: { error: "first_login_grant_refused", detail: "firstLoginGrant needs the app's own sign_in start, from an app that may grant." },
