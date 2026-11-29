@@ -25,7 +25,7 @@ function config(): HeimdallConfig {
     storage: { backend: "memory", applySchemaOnStartup: true },
     tokenEncryptionKeyBase64: Buffer.alloc(32, 7).toString("base64"),
     bootstrapSigningPrivateKeyOnMissing: true,
-    appSharedSecrets: { ...base.appSharedSecrets, bifrost: "bifrost-secret" },
+    appSharedSecrets: { ...base.appSharedSecrets, bifrost: "bifrost-secret", repixelizer: "repixelizer-secret" },
     providers: {
       ...base.providers,
       google: { clientId: CLIENT_ID, clientSecret: "google-secret" },
