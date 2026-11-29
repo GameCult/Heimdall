@@ -57,6 +57,14 @@ export interface AppProfile {
    */
   startRequiresAppCaller?: boolean;
   /**
+   * The app decides who is invited. Its authenticated sign_in start may carry
+   * `firstLoginGrant: "invite"`, which lets a provider that otherwise requires a
+   * link (Google) mint the account for an identity no account holds. The grant
+   * never attaches an identity to an existing account. Absent for every app that
+   * may not grant.
+   */
+  mayGrantFirstLogin?: true;
+  /**
    * The app may assert, with its secret and a member's live bearer, that the
    * member just passed a factor the app itself checked (POST
    * /v1/apps/{app}/step-up). Heimdall cannot see that factor and trusts the
@@ -170,6 +178,7 @@ const bifrostProfile: AppProfile = {
   managedConnectionProviders: [],
   allowedReturnOrigins: ["https://bifrost.gamecult.org"],
   startRequiresAppCaller: true,
+  mayGrantFirstLogin: true,
   stepUpAssertion: { methods: ["bifrost-passkey", "bifrost-email-code"] },
   // A passkey proves the account; an email code proves an inbox, which is one login's worth at most.
   identityMoves: { accountProofMethods: ["bifrost-passkey"] },

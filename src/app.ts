@@ -103,6 +103,7 @@ function buildOAuthStateToken(options: {
   entitlementPolicy: OAuthEntitlementPolicy | undefined;
   requestedScopes: string[] | undefined;
   stepUp: boolean | undefined;
+  firstLoginGrant: "invite" | undefined;
   keys: ReturnType<typeof createRuntimeKeyMaterial>;
 }): { token: string; jti: string; expiresAt: string } {
   const issuedAt = nowEpochSeconds();
@@ -126,6 +127,7 @@ function buildOAuthStateToken(options: {
     entitlement_policy: options.entitlementPolicy ?? null,
     requested_scopes: options.requestedScopes ?? null,
     step_up: options.stepUp ? true : null,
+    first_login_grant: options.firstLoginGrant ?? null,
   };
   const token = signJwt(payload as unknown as Record<string, unknown>, options.keys);
 
@@ -190,7 +192,8 @@ function parseOAuthStatePayload(payload: Record<string, unknown>): OAuthStatePay
     !entitlementPolicyIsValid ||
     !(payload.initiator_account_id === undefined || payload.initiator_account_id === null || typeof payload.initiator_account_id === "string") ||
     !requestedScopesAreValid ||
-    !(payload.step_up === undefined || payload.step_up === null || payload.step_up === true)
+    !(payload.step_up === undefined || payload.step_up === null || payload.step_up === true) ||
+    !(payload.first_login_grant === undefined || payload.first_login_grant === null || (payload.first_login_grant === "invite" && payload.mode === "sign_in"))
   ) {
     return null;
   }
@@ -210,6 +213,9 @@ function parseOAuthStatePayload(payload: Record<string, unknown>): OAuthStatePay
   }
   if (!normalizedPayload.step_up) {
     normalizedPayload.step_up = null;
+  }
+  if (!normalizedPayload.first_login_grant) {
+    normalizedPayload.first_login_grant = null;
   }
 
   return normalizedPayload;
@@ -827,6 +833,23 @@ export async function startOAuthFlow(
     return { statusCode: 401, body: { error: "app_auth_required" } };
   }
 
+  // A grant is the app's word that it invited this person: only the authenticated app caller of a profile that may grant, and only on sign_in.
+  // After the app-secret gate, so a caller without the secret learns nothing about what a grant needs.
+  if (input.firstLoginGrant !== undefined) {
+    const grantAllowed =
+      input.firstLoginGrant === "invite" &&
+      input.mode === "sign_in" &&
+      isAppCaller(caller) &&
+      caller.appSlug === profile.slug &&
+      profile.mayGrantFirstLogin === true;
+    if (!grantAllowed) {
+      return {
+        statusCode: 400,
+        body: { error: "first_login_grant_refused", detail: "firstLoginGrant needs the app's own sign_in start, from an app that may grant." },
+      };
+    }
+  }
+
   // After the app-secret gate, so a caller without the secret learns nothing about what a target must look like.
   if (input.connection !== undefined && !isUsableConnectionTarget(input.connection.targetId)) {
     return {
@@ -865,6 +888,7 @@ export async function startOAuthFlow(
     entitlementPolicy,
     requestedScopes: input.requestedScopes,
     stepUp: input.stepUp,
+    firstLoginGrant: input.firstLoginGrant,
     keys,
   });
   return {
@@ -1509,6 +1533,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             },
             initiatingAccountId: { type: "string", minLength: 1 },
             stepUp: { type: "boolean" },
+            firstLoginGrant: { type: "string", enum: ["invite"] },
             handoff: {
               type: "object",
               required: ["kind"],
@@ -2013,6 +2038,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         });
         const nowIso = new Date().toISOString();
         let account = await store.findAccountByLinkedIdentity(identity.provider, identity.providerUserId);
+        let mintedByGrant = false;
         // One person, one account. A link attaches the provider identity to the
         // account the signed state names, and to no other: an identity another
         // account holds is a refusal, never a quiet sign-in as that account or a
@@ -2033,7 +2059,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             }
           }
         } else if (!account && callbackDescriptor.firstLogin === "requires_link") {
-          throw new LinkRefusal("identity_not_linked", "No account holds this identity; sign in another way and link it first.");
+          // Only the app's signed invite mints; with an account already holding the identity this branch is never reached.
+          if (statePayload.first_login_grant !== "invite") {
+            throw new LinkRefusal("identity_not_linked", "No account holds this identity; sign in another way and link it first.");
+          }
+          mintedByGrant = true;
         }
 
         const buildLinkedIdentityInput = (accountId: string): UpsertLinkedIdentityInput => {
@@ -2142,6 +2172,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             createAccountInput.primaryEmail = identity.primaryEmail;
           }
           account = await store.createAccount(createAccountInput);
+          if (mintedByGrant) {
+            await store.createAuditEvent({
+              accountId: account.id,
+              appSlug: statePayload.app_slug,
+              eventType: "account_minted_by_grant",
+              eventPayloadJson: { provider: identity.provider, appSlug: statePayload.app_slug },
+              createdAt: nowIso,
+            });
+          }
         } else {
           const accountUpdates: { displayName?: string; primaryEmail?: string } = {};
           const displayName = identity.displayName ?? identity.username;
