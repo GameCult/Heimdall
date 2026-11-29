@@ -839,9 +839,8 @@ export async function startOAuthFlow(
     const grantAllowed =
       input.firstLoginGrant === "invite" &&
       input.mode === "sign_in" &&
-      isAppCaller(caller) &&
-      caller.appSlug === profile.slug &&
-      profile.mayGrantFirstLogin === true;
+      profile.mayGrantFirstLogin === true &&
+      isAppCaller(caller) && caller.appSlug === profile.slug;
     if (!grantAllowed) {
       return {
         statusCode: 400,
