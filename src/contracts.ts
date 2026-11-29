@@ -80,6 +80,12 @@ export interface OAuthStartRequest {
   entitlementPolicy?: OAuthEntitlementPolicy;
   /** Sign_in only, app-authenticated: ask the provider for a real re-authentication. Off when absent. */
   stepUp?: boolean;
+  /**
+   * Sign_in only, from an app whose profile may grant (`mayGrantFirstLogin`): the app has
+   * invited this person, so a provider that otherwise requires a link may mint the
+   * first account. Carried in the signed state; never read from a browser.
+   */
+  firstLoginGrant?: "invite";
 }
 
 export interface OAuthStatePayload {
@@ -103,6 +109,8 @@ export interface OAuthStatePayload {
   requested_scopes: string[] | null;
   /** The start's step-up request. Signed, so the launch hop reads it here and nowhere else; null when not asked. */
   step_up: true | null;
+  /** The start's first-login grant. Signed, so only the app's own start can set it; null when not granted. */
+  first_login_grant: "invite" | null;
 }
 
 export interface LinkedIdentityInput {
