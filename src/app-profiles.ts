@@ -188,23 +188,25 @@ const bifrostProfile: AppProfile = {
 const ghostlightProfile: AppProfile = {
   slug: "ghostlight",
   displayName: "Ghostlight Dungeon",
-  profileVersion: "2026-08-22",
-  identityProviders: ["discord"],
-  entitlementSources: ["discord"],
+  profileVersion: "2026-12-02",
+  identityProviders: ["discord", "google"],
+  entitlementSources: [],
   managedConnectionProviders: [],
   allowedReturnOrigins: ["https://yggdrasil.gamecult.org"],
+  startRequiresAppCaller: true,
+  mayGrantFirstLogin: true,
   capabilities: [
     {
       key: "app_access",
       mode: "shared",
-      summary: "May enter Ghostlight Dungeon after Heimdall verifies the app-supplied GameCult Discord role policy.",
-      anyOf: gameCultMembership,
+      summary: "Heimdall authenticated this identity for Ghostlight; who may play is the Dungeon's account catalog.",
+      anyOf: [identityFacts.authenticated],
     },
     {
       key: "campaign_play",
       mode: "hybrid",
-      summary: "May play campaigns owned by the authenticated Ghostlight account.",
-      localRequirement: "Ghostlight must combine app_access with local campaign ownership.",
+      summary: "Ghostlight combines a Heimdall sign-in with its own account catalog and campaign ownership.",
+      localRequirement: "Ghostlight combines a Heimdall sign-in with its own account catalog and campaign ownership.",
     },
   ],
 };

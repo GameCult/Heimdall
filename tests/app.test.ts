@@ -318,10 +318,10 @@ describe("Heimdall service", () => {
       }
     });
 
-    it("flags only Bifrost's profile", () => {
+    it("flags only Bifrost's and Ghostlight's profiles", () => {
       expect(
-        Object.values(builtInAppProfiles).filter((profile) => profile.startRequiresAppCaller).map((profile) => profile.slug)
-      ).toEqual(["bifrost"]);
+        Object.values(builtInAppProfiles).filter((profile) => profile.startRequiresAppCaller).map((profile) => profile.slug).sort()
+      ).toEqual(["bifrost", "ghostlight"]);
     });
   });
 

@@ -2,11 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "heimdall.auth_begin_command.v1",
   "type": "object",
-  "required": ["provider", "mode", "returnTo", "entitlementPolicy"],
+  "required": ["provider", "mode", "returnTo"],
   "properties": {
-    "provider": { "enum": ["discord", "patreon", "github", "twitch", "youtube", "spotify", "joystick"] },
+    "provider": { "enum": ["discord", "patreon", "github", "twitch", "youtube", "spotify", "joystick", "google"] },
     "mode": { "enum": ["sign_in", "link", "connect"] },
     "returnTo": { "type": "string", "format": "uri" },
+    "firstLoginGrant": { "enum": ["invite"] },
     "entitlementPolicy": {
       "oneOf": [
         {

@@ -1,18 +1,25 @@
 import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FastifyInstance } from "fastify";
+import { decode, encode } from "@msgpack/msgpack";
+import { invokeCultNetOperation } from "cultnet-ts";
 import { buildApp } from "../src/app.js";
 import { loadConfig, type HeimdallConfig } from "../src/config.js";
 import { resetGoogleJwksCache } from "../src/google-oidc.js";
 import { type OAuthProviderRuntime } from "../src/oauth.js";
+import { startHeimdallPrivateCommandPlane } from "../src/private-command-plane.js";
+import { openPrivateEnvelope, sealPrivateEnvelope, type HeimdallPrivateEnvelope } from "../src/private-command-security.js";
+import { decodeJwt } from "../src/signing.js";
 import { IdentityHeldElsewhereError, InMemoryStore } from "../src/store/index.js";
 import { launchFlow, launchWithRedirect, stateOf, type LaunchedFlow } from "./oauth-flow.js";
 
 const CLIENT_ID = "google-client";
+const GHOSTLIGHT_SECRET = "ghostlight-private-command-secret";
 const REDIRECT = "https://heimdall.gamecult.org/v1/oauth/google/callback";
 const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const originalFetch = globalThis.fetch;
 const apps: FastifyInstance[] = [];
+const planes: Array<{ close(): Promise<unknown> }> = [];
 
 function config(): HeimdallConfig {
   const base = loadConfig({
@@ -25,7 +32,10 @@ function config(): HeimdallConfig {
     storage: { backend: "memory", applySchemaOnStartup: true },
     tokenEncryptionKeyBase64: Buffer.alloc(32, 7).toString("base64"),
     bootstrapSigningPrivateKeyOnMissing: true,
-    appSharedSecrets: { ...base.appSharedSecrets, bifrost: "bifrost-secret", repixelizer: "repixelizer-secret" },
+    privateCommandHost: "127.0.0.1",
+    privateCommandPort: 0,
+    appSharedSecrets: { ...base.appSharedSecrets, bifrost: "bifrost-secret", repixelizer: "repixelizer-secret", ghostlight: GHOSTLIGHT_SECRET },
+    appRuntimeIds: { ghostlight: ["yggdrasil-ghostlight"] },
     providers: {
       ...base.providers,
       google: { clientId: CLIENT_ID, clientSecret: "google-secret" },
@@ -185,6 +195,7 @@ async function linkGoogle(app: FastifyInstance, token: string, claims?: Record<s
 afterEach(async () => {
   globalThis.fetch = originalFetch;
   resetGoogleJwksCache();
+  while (planes.length) await planes.pop()?.close();
   while (apps.length) await apps.pop()?.close();
 });
 
@@ -671,5 +682,181 @@ describe("an invite grant lets Bifrost's sign-in start mint the first Google acc
     const cb = await app.inject({ method: "GET", url: `/v1/oauth/google/callback?code=g-code&state=${encodeURIComponent(forged)}` });
     expect(cb.statusCode).toBeGreaterThanOrEqual(400);
     expect(accountCount(store)).toBe(0);
+  });
+});
+
+describe("ghostlight admits Google over the private command plane, and the Dungeon's invite is the only grant", () => {
+  const RETURN = "https://yggdrasil.gamecult.org/ghostlight/";
+  let seq = 0;
+
+  async function buildGhostlight() {
+    const store = new InMemoryStore();
+    const cfg = config();
+    const app = await buildApp({ config: cfg, store, oauthRuntimes: { discord: discordRuntime("discord-1", "Person") } });
+    apps.push(app);
+    const plane = await startHeimdallPrivateCommandPlane(app, cfg);
+    planes.push(plane);
+    return { app, store, plane };
+  }
+
+  /** One sealed command to the plane as Ghostlight's own runtime; the opened receipt, or the transport status when refused. */
+  async function command(plane: { endpoint: string }, operation: string, contentSchema: string, payload: Record<string, unknown>) {
+    const id = `gl-${++seq}`;
+    const envelope = sealPrivateEnvelope({ appSlug: "ghostlight", operation, contentSchema, idempotencyKey: id, secret: GHOSTLIGHT_SECRET, payload });
+    const response = await invokeCultNetOperation(
+      plane.endpoint,
+      {
+        schemaVersion: "cultnet.operation_request.v0" as const,
+        messageId: id,
+        serviceId: "heimdall.private.commands",
+        operation,
+        payloadSchema: "heimdall.private_command_envelope.v1",
+        payloadEncoding: "messagepack-base64" as const,
+        payload: Buffer.from(encode(envelope)).toString("base64"),
+        sourceRuntimeId: "yggdrasil-ghostlight",
+      },
+      { runtimeId: "yggdrasil-ghostlight" }
+    );
+    if (response.status !== "accepted") return { status: response.status, receipt: undefined };
+    const wire = decode(Buffer.from(response.payload, "base64")) as HeimdallPrivateEnvelope;
+    return { status: response.status, receipt: openPrivateEnvelope(wire, GHOSTLIGHT_SECRET) as Record<string, unknown> };
+  }
+
+  const begin = (plane: { endpoint: string }, payload: Record<string, unknown>) =>
+    command(plane, "heimdall.auth.begin", "heimdall.auth_begin_command.v1", { mode: "sign_in", returnTo: RETURN, ...payload });
+  const complete = (plane: { endpoint: string }, handle: unknown) =>
+    command(plane, "heimdall.auth.complete", "heimdall.auth_complete_command.v1", { handle });
+
+  /** Begin google as Ghostlight, walk the browser to Google and back, and return the callback answer plus the attempt handle. */
+  async function googleSignIn(app: FastifyInstance, plane: { endpoint: string }, payload: Record<string, unknown>, claims?: Record<string, unknown>) {
+    const started = await begin(plane, { provider: "google", ...payload });
+    expect(started.status).toBe("accepted");
+    const receipt = started.receipt as { handle: string; navigation: { url: string } };
+    const flow = await launchWithRedirect(app, { authorizationUrl: receipt.navigation.url });
+    fakeGoogle({ nonceFrom: () => flow.url.searchParams.get("nonce") ?? undefined, ...(claims ? { claims } : {}) });
+    return { handle: receipt.handle, done: await callbackGoogle(app, flow) };
+  }
+
+  const auditEvents = (store: InMemoryStore) =>
+    [...(store as unknown as { auditEvents: Map<string, { eventType: string; eventPayloadJson?: unknown }> }).auditEvents.values()];
+  const attemptCount = (store: InMemoryStore) => (store as unknown as { authAttempts: Map<string, unknown> }).authAttempts.size;
+  const capabilitiesOf = (receipt: Record<string, unknown> | undefined) =>
+    decodeJwt(String(receipt?.accessToken)).payload.capabilities as string[];
+
+  it("a first Google sign-in under the Dungeon's invite grant mints one account, audits it, and the claim carries app_access", async () => {
+    const { app, store, plane } = await buildGhostlight();
+    const { handle, done } = await googleSignIn(app, plane, { firstLoginGrant: "invite" });
+    expect(done.statusCode, done.body).toBe(201);
+    expect(accountCount(store)).toBe(1);
+    const minted = auditEvents(store).filter((e) => e.eventType === "account_minted_by_grant");
+    expect(minted.map((e) => e.eventPayloadJson)).toEqual([{ provider: "google", appSlug: "ghostlight" }]);
+    const completion = (await complete(plane, handle)).receipt;
+    expect(completion).toMatchObject({ status: "authenticated", handle });
+    expect(capabilitiesOf(completion)).toContain("app_access");
+  });
+
+  it("a first Google sign-in with no live grant is refused identity_not_linked and mints nothing", async () => {
+    const { app, store, plane } = await buildGhostlight();
+    for (const extra of [{}, { firstLoginGrant: null }]) {
+      const { handle, done } = await googleSignIn(app, plane, extra);
+      expect([done.statusCode, done.json().error]).toEqual([403, "identity_not_linked"]);
+      expect(auditEvents(store).some((e) => e.eventType === "account_minted_by_grant")).toBe(false);
+      expect((await complete(plane, handle)).receipt?.status).toBe("denied");
+    }
+    expect(accountCount(store)).toBe(0);
+  });
+
+  it("a returning Google identity signs in to its own account with or without the grant, and the grant attaches nothing", async () => {
+    const { app, store, plane } = await buildGhostlight();
+    const first = await googleSignIn(app, plane, { firstLoginGrant: "invite" });
+    const accountId = first.done.json().account.id;
+    for (const extra of [{}, { firstLoginGrant: "invite" }]) {
+      const again = await googleSignIn(app, plane, extra);
+      expect(again.done.statusCode, again.done.body).toBe(201);
+      expect(again.done.json().account.id).toBe(accountId);
+    }
+    // A different Google subject under the grant is its own new account; the held one is never moved.
+    const other = await googleSignIn(app, plane, { firstLoginGrant: "invite" }, { sub: "g-sub-2" });
+    expect(other.done.json().account.id).not.toBe(accountId);
+    expect((await store.findStoredLinkedIdentity("google", "g-sub-1"))?.accountId).toBe(accountId);
+    expect(accountCount(store)).toBe(2);
+    expect(auditEvents(store).filter((e) => e.eventType === "account_minted_by_grant")).toHaveLength(2);
+  });
+
+  it("discord begins and refreshes with no entitlement policy, and the claim carries app_access", async () => {
+    const { app, plane } = await buildGhostlight();
+    const started = await begin(plane, { provider: "discord" });
+    expect(started.status).toBe("accepted");
+    const receipt = started.receipt as { handle: string; navigation: { url: string } };
+    const flow = await launchFlow(app, { authorizationUrl: receipt.navigation.url });
+    const callback = await app.inject({
+      method: "GET",
+      url: `/v1/oauth/discord/callback?code=c&state=${encodeURIComponent(flow.state)}`,
+      headers: { cookie: flow.cookie },
+    });
+    expect(callback.statusCode, callback.body).toBe(201);
+    const completion = (await complete(plane, receipt.handle)).receipt;
+    expect(completion?.status).toBe("authenticated");
+    expect(capabilitiesOf(completion)).toContain("app_access");
+    const refreshed = await command(plane, "heimdall.auth.refresh", "heimdall.auth_refresh_command.v1", { refreshToken: completion?.refreshToken });
+    expect(refreshed.receipt).toMatchObject({ schema: "heimdall.auth_refresh_receipt.v1", status: "authenticated" });
+    expect(capabilitiesOf(refreshed.receipt)).toContain("app_access");
+  });
+
+  it("a public ghostlight start, with no secret or the wrong one, is refused app_auth_required for every provider", async () => {
+    const { app, store } = await buildGhostlight();
+    for (const provider of ["google", "discord"]) {
+      for (const headers of [{}, { "x-heimdall-app-secret": "wrong" }, { "x-heimdall-app-secret": "bifrost-secret" }]) {
+        const res = await app.inject({
+          method: "POST",
+          url: `/v1/oauth/${provider}/start`,
+          headers,
+          payload: { appSlug: "ghostlight", mode: "sign_in", returnTo: RETURN },
+        });
+        expect([res.statusCode, res.json().error], `${provider} ${JSON.stringify(headers)}`).toEqual([401, "app_auth_required"]);
+        expect(res.json().authorizationUrl).toBeUndefined();
+      }
+    }
+    // The same start with a grant is no easier without the app's secret.
+    const granted = await app.inject({
+      method: "POST",
+      url: "/v1/oauth/google/start",
+      payload: { appSlug: "ghostlight", mode: "sign_in", returnTo: RETURN, firstLoginGrant: "invite" },
+    });
+    expect([granted.statusCode, granted.json().error]).toEqual([401, "app_auth_required"]);
+    expect(accountCount(store)).toBe(0);
+    expect(attemptCount(store)).toBe(0);
+  });
+
+  it("a begin whose firstLoginGrant is anything but 'invite' is refused before any attempt or state is minted", async () => {
+    const { plane, store } = await buildGhostlight();
+    for (const bad of ["yes", "admin", true, 1, {}]) {
+      const res = await begin(plane, { provider: "google", firstLoginGrant: bad });
+      expect(res.status, JSON.stringify(bad)).not.toBe("accepted");
+    }
+    expect(attemptCount(store)).toBe(0);
+  });
+
+  it("a grant on link mode is refused by startOAuthFlow's gate, not smuggled past it", async () => {
+    const { plane } = await buildGhostlight();
+    const res = await begin(plane, { provider: "google", mode: "link", firstLoginGrant: "invite" });
+    expect(res.status).not.toBe("accepted");
+  });
+
+  it("other apps are unchanged: repixelizer's public start still opens and its grant is still first_login_grant_refused", async () => {
+    const { app } = await buildGhostlight();
+    const open = await app.inject({
+      method: "POST",
+      url: "/v1/oauth/discord/start",
+      payload: { appSlug: "repixelizer", mode: "sign_in", returnTo: "https://repixelizer.gamecult.org/app/" },
+    });
+    expect(open.statusCode).toBe(201);
+    const granted = await app.inject({
+      method: "POST",
+      url: "/v1/oauth/discord/start",
+      headers: { "x-heimdall-app-secret": "repixelizer-secret" },
+      payload: { appSlug: "repixelizer", mode: "sign_in", returnTo: "https://repixelizer.gamecult.org/app/", firstLoginGrant: "invite" },
+    });
+    expect([granted.statusCode, granted.json().error]).toEqual([400, "first_login_grant_refused"]);
   });
 });

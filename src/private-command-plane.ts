@@ -266,6 +266,9 @@ async function beginAuth(
   const returnTo = String(payload.returnTo ?? "");
   if (!providers.includes(provider) || !oauthModes.includes(mode) || !returnTo) throw new Error("Auth begin payload is incomplete.");
   const entitlementPolicy = parseEntitlementPolicy(payload.entitlementPolicy);
+  // The app's word that it invited this person (the Dungeon holds the invite). Only the literal "invite" is a grant; startOAuthFlow's gate decides whether this app and mode may carry one.
+  const grant = payload.firstLoginGrant;
+  if (grant !== undefined && grant !== null && grant !== "invite") throw new Error("Auth begin payload is incomplete.");
   const store = getHeimdallRuntimeContext(app).store;
   const now = new Date();
   const attempt = await store.createAuthAttempt({
@@ -289,6 +292,7 @@ async function beginAuth(
       returnTo,
       handoff: { kind: "browser_completion" },
       ...(entitlementPolicy ? { entitlementPolicy } : {}),
+      ...(grant === "invite" ? { firstLoginGrant: "invite" as const } : {}),
     },
     { trustedBrowserAttemptId: attempt.handle }
   );
