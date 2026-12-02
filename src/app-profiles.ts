@@ -3,7 +3,7 @@ import {
   type CapabilityDefinition,
   type CapabilityMode,
 } from "./capability-rules.js";
-import { type AppSlug, type LinkedIdentityInput, type OAuthConnectionBinding, type OAuthEntitlementPolicy, type OAuthMode, type Provider } from "./contracts.js";
+import { type AppSlug, type LinkedIdentityInput, type OAuthConnectionBinding, type OAuthMode, type Provider } from "./contracts.js";
 import { entitlementFacts, grantFacts, identityFacts } from "./facts.js";
 
 export type { CapabilityDefinition, CapabilityMode };
@@ -38,13 +38,6 @@ export interface AppProfile {
    * primitive, not a convenience. Compared by URL origin, not prefix.
    */
   allowedReturnOrigins: readonly string[];
-  /**
-   * Some apps require the caller to supply an entitlement policy of a
-   * specific kind on every begin/refresh (ghostlight's caller-owned Discord
-   * role gate). Data instead of a per-slug branch in the private command
-   * plane; absent for apps with no such requirement.
-   */
-  requiredEntitlementPolicyKind?: OAuthEntitlementPolicy["kind"];
   /**
    * The app binds browser completion to its own pending attempt, and the
    * binding is the secrecy of the attempt nonce, which rides readable in the
@@ -200,7 +193,6 @@ const ghostlightProfile: AppProfile = {
   entitlementSources: ["discord"],
   managedConnectionProviders: [],
   allowedReturnOrigins: ["https://yggdrasil.gamecult.org"],
-  requiredEntitlementPolicyKind: "discord_role_access",
   capabilities: [
     {
       key: "app_access",
