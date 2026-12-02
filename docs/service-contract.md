@@ -187,10 +187,10 @@ Failure modes:
   the caller did not authenticate as that app via `x-heimdall-app-secret`
   (`resolveAppCaller`, `src/app-caller.ts`) -- this applies regardless of
   `handoff.kind` or app slug; a caller with no policy to attach needs no secret,
-  unless the app's profile sets `startRequiresAppCaller` (Bifrost only): then
+  unless the app's profile sets `startRequiresAppCaller` (Bifrost and Ghostlight): then
   every start for that app, with or without a policy, needs that app's secret.
-  Bifrost binds browser completion to a nonce that rides readable in the signed
-  state's `return_to`, so only Bifrost may mint a Bifrost state; apps whose
+  Bifrost and Ghostlight bind browser completion to a nonce that rides readable
+  in the signed state's `return_to`, so only the app may mint its own state; apps whose
   browser starts are public by design leave the flag unset
 - `401 app_auth_required` also when `mode` is `connect` and the body carries a
   `connection` (a creator or account target): a connection target is app-backend
@@ -261,7 +261,7 @@ person an app has invited (see the invite grant below).
   refused and mints nothing. A `sub` linked to another account is refused and
   never moved. Both audit as `oauth_callback_failed` with error class
   `LinkRefusal` and the code `identity_not_linked` or `link_initiator_mismatch`.
-- Invite grant. An app whose profile sets `mayGrantFirstLogin` (only `bifrost`)
+- Invite grant. An app whose profile sets `mayGrantFirstLogin` (`bifrost` and `ghostlight`)
   may start `mode: "sign_in"` with `firstLoginGrant: "invite"`, saying it has
   invited this person. The start must carry that app's own secret: any other
   caller, including a public start, is `401 app_auth_required`. An app whose
@@ -287,7 +287,7 @@ person an app has invited (see the invite grant below).
   what Discord or Patreon grant.
 - Configure with `GC_ACCESS_PROVIDER_GOOGLE_CLIENT_ID` and
   `GC_ACCESS_PROVIDER_GOOGLE_CLIENT_SECRET_FILE`. Admitted to the `bifrost`
-  app profile only.
+  and `ghostlight` app profiles only.
 
 ### `GET /v1/oauth/{provider}/callback`
 
@@ -1004,6 +1004,14 @@ AES-256-GCM wrapped with a fresh nonce. A repeated idempotency key returns the
 same result only for the exact same authenticated request; content changes are
 denied. Completion consumption remains single-use in Heimdall's canonical
 store.
+
+`heimdall.auth.begin` takes `provider`, `mode`, `returnTo`, an optional
+`entitlementPolicy` (accepted for any app, required of none) and an optional
+`firstLoginGrant`. Absent or null is no grant; exactly `"invite"` is passed to
+the same start gate as the public route (the app's own caller, `sign_in` only,
+an app whose profile may grant); any other value is refused before an attempt
+is created. Ghostlight sends `"invite"` only for a browser whose invite the
+Dungeon's catalog holds live; Heimdall holds no invite records.
 
 Refresh claims are admitted only while their exact persisted session,
 app/account custody, access revision, and refresh expiry still match. Logout

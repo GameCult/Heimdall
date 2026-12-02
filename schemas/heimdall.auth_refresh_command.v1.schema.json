@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "heimdall.auth_refresh_command.v1",
   "type": "object",
-  "required": ["schema", "refreshToken", "entitlementPolicy"],
+  "required": ["schema", "refreshToken"],
   "properties": {
     "schema": { "const": "heimdall.auth_refresh_command.v1" },
     "refreshToken": { "type": "string", "minLength": 1 },

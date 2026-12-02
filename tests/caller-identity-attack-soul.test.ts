@@ -261,14 +261,14 @@ describe("attempt-handle binding: the public start route may attach a completion
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
     });
 
+    // Ghostlight's start is the app's own: without its secret there is no state to complete with.
     const attackerStart = await start(app, {
       appSlug: "ghostlight",
       mode: "sign_in",
       returnTo: "https://yggdrasil.gamecult.org/ghostlight/",
       handoff: { kind: "browser_completion", attemptId: attempt.handle },
     });
-    expect(attackerStart.statusCode).toBe(201);
-    await completeAs(app, stateOf(attackerStart.json()), "attacker");
+    expect([attackerStart.statusCode, attackerStart.json().error]).toEqual([401, "app_auth_required"]);
 
     const after = await store.findAuthAttempt("ghostlight", attempt.handle);
     expect(after?.status).toBe("pending");

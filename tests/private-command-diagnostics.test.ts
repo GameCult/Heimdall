@@ -14,7 +14,7 @@ import { openPrivateEnvelope, sealPrivateEnvelope, type HeimdallPrivateEnvelope 
 import { InMemoryStore } from "../src/store/index.js";
 import { launchState } from "./oauth-flow.js";
 
-const secret = "ghostlight-private-command-secret";
+const secret = "bifrost-private-command-secret";
 const resources: Array<{ close(): Promise<unknown> }> = [];
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -29,24 +29,24 @@ function config(): HeimdallConfig {
     idunnRudpHealth: undefined, idunnHealthContract: "heimdall.cultnet-rudp-provider-health", providerHealthIdentityPath: "/tmp/.hd/p.cc",
     sessionTtlSeconds: 3600, refreshTtlSeconds: 3600, stateTtlSeconds: 600, completionTtlSeconds: 300,
     bootstrapSigningPrivateKeyOnMissing: false, tokenEncryptionKeyBase64: Buffer.alloc(32, 7).toString("base64"),
-    appSharedSecrets: { ghostlight: secret }, appRuntimeIds: { ghostlight: ["yggdrasil-ghostlight"] }, appBackendCallbacks: {},
+    appSharedSecrets: { bifrost: secret }, appRuntimeIds: { bifrost: ["bifrost-runtime"] }, appBackendCallbacks: {},
     storage: { backend: "memory", applySchemaOnStartup: true },
     providers: { discord: { clientId: "discord-client", clientSecret: "discord-secret" }, patreon: {}, github: {}, twitch: {}, youtube: {}, spotify: {}, joystick: {}, google: {} },
   } as HeimdallConfig;
 }
 
 async function command(endpoint: unknown, operation: string, contentSchema: string, key: string, payload: Record<string, unknown>) {
-  const envelope = sealPrivateEnvelope({ appSlug: "ghostlight", operation, contentSchema, idempotencyKey: key, secret, payload });
+  const envelope = sealPrivateEnvelope({ appSlug: "bifrost", operation, contentSchema, idempotencyKey: key, secret, payload });
   return invokeCultNetOperation(endpoint as never, {
     schemaVersion: "cultnet.operation_request.v0", messageId: `m-${key}`, serviceId: "heimdall.private.commands", operation,
     payloadSchema: "heimdall.private_command_envelope.v1", payloadEncoding: "messagepack-base64",
-    payload: Buffer.from(encode(envelope)).toString("base64"), sourceRuntimeId: "yggdrasil-ghostlight",
-  } as never, { runtimeId: "yggdrasil-ghostlight" });
+    payload: Buffer.from(encode(envelope)).toString("base64"), sourceRuntimeId: "bifrost-runtime",
+  } as never, { runtimeId: "bifrost-runtime" });
 }
 const open = (reply: { payload: string }) =>
   openPrivateEnvelope(decode(Buffer.from(reply.payload, "base64")) as HeimdallPrivateEnvelope, secret);
 
-/** A signed-in Ghostlight session, then a refresh whose provider answer is `refreshAnswer`. */
+/** A signed-in Bifrost session, then a refresh whose provider answer is `refreshAnswer`. */
 async function refreshAgainst(refreshAnswer: () => Response) {
   let refreshing = false;
   vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
@@ -72,7 +72,7 @@ async function refreshAgainst(refreshAnswer: () => Response) {
   resources.push(plane);
   const policy = { kind: "discord_role_access", guildId: "g", allowedRoleIds: ["r"] };
   const begin = open(await command(plane.endpoint, "heimdall.auth.begin", "heimdall.auth_begin_command.v1", "k1",
-    { provider: "discord", mode: "sign_in", returnTo: "https://yggdrasil.gamecult.org/ghostlight/", entitlementPolicy: policy }));
+    { provider: "discord", mode: "sign_in", returnTo: "https://bifrost.gamecult.org/auth/heimdall/complete", entitlementPolicy: policy }));
   const state = new URL(String((begin.navigation as { url: string }).url)).searchParams.get("state")!;
   const { cookie } = await launchState(app, state);
   const callback = await app.inject({
@@ -133,7 +133,7 @@ it("keeps the completion code out of the audit trail when the plane redeems by a
   resources.push(plane);
   const policy = { kind: "discord_role_access", guildId: "g", allowedRoleIds: ["r"] };
   const begin = open(await command(plane.endpoint, "heimdall.auth.begin", "heimdall.auth_begin_command.v1", "k1",
-    { provider: "discord", mode: "sign_in", returnTo: "https://yggdrasil.gamecult.org/ghostlight/", entitlementPolicy: policy }));
+    { provider: "discord", mode: "sign_in", returnTo: "https://bifrost.gamecult.org/auth/heimdall/complete", entitlementPolicy: policy }));
   const state = new URL(String((begin.navigation as { url: string }).url)).searchParams.get("state")!;
   const { cookie } = await launchState(app, state);
   const callback = await app.inject({

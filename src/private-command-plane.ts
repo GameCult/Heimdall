@@ -9,7 +9,6 @@ import {
 import { type FastifyInstance } from "fastify";
 import { errorIdentity, getHeimdallRuntimeContext, refreshAppSession, startOAuthFlow, verifyRefreshToken } from "./app.js";
 import { callerFromOpenedEnvelope } from "./app-caller.js";
-import { getAppProfile } from "./app-profiles.js";
 import { executeHeimdallAccessPlugin, HEIMDALL_ACCESS_PLUGIN_ID, type EvePluginAbiRequest } from "./access-plugin.js";
 import { isAppSlug, oauthModes, providers, type AppSlug, type OAuthEntitlementPolicy, type OAuthMode, type Provider } from "./contracts.js";
 import { type HeimdallConfig } from "./config.js";
@@ -233,7 +232,6 @@ async function refreshAuth(
   // handler function the HTTP route uses rather than forging the HTTP header
   // back at itself.
   const context = getHeimdallRuntimeContext(app);
-  await requireEntitlementPolicyIfProfileDemandsIt(appSlug, entitlementPolicy, "refresh");
   const result = await refreshAppSession(context, appSlug, callerFromOpenedEnvelope(appSlug), {
     refreshToken,
     ...(entitlementPolicy ? { entitlementPolicy } : {}),
@@ -268,8 +266,10 @@ async function beginAuth(
   const returnTo = String(payload.returnTo ?? "");
   if (!providers.includes(provider) || !oauthModes.includes(mode) || !returnTo) throw new Error("Auth begin payload is incomplete.");
   const entitlementPolicy = parseEntitlementPolicy(payload.entitlementPolicy);
+  // The app's word that it invited this person (the Dungeon holds the invite). Only the literal "invite" is a grant; startOAuthFlow's gate decides whether this app and mode may carry one.
+  const grant = payload.firstLoginGrant;
+  if (grant !== undefined && grant !== null && grant !== "invite") throw new Error("Auth begin payload is incomplete.");
   const store = getHeimdallRuntimeContext(app).store;
-  await requireEntitlementPolicyIfProfileDemandsIt(appSlug, entitlementPolicy, "authentication");
   const now = new Date();
   const attempt = await store.createAuthAttempt({
     handle: randomUUID(),
@@ -292,6 +292,7 @@ async function beginAuth(
       returnTo,
       handoff: { kind: "browser_completion" },
       ...(entitlementPolicy ? { entitlementPolicy } : {}),
+      ...(grant === "invite" ? { firstLoginGrant: "invite" as const } : {}),
     },
     { trustedBrowserAttemptId: attempt.handle }
   );
@@ -385,25 +386,6 @@ function parseEntitlementPolicy(value: unknown): OAuthEntitlementPolicy | undefi
     return { kind: "patreon_membership_access", requiredTierTitle: record.requiredTierTitle };
   }
   return undefined;
-}
-
-/**
- * Ghostlight requires its caller-owned Discord role policy on every begin and
- * refresh; that used to be a literal `appSlug === "ghostlight"` branch here.
- * The requirement is now data on the app's profile
- * (AppProfile.requiredEntitlementPolicyKind), so a future app with the same
- * need declares it in its profile instead of adding another branch.
- */
-async function requireEntitlementPolicyIfProfileDemandsIt(
-  appSlug: AppSlug,
-  entitlementPolicy: OAuthEntitlementPolicy | undefined,
-  action: "authentication" | "refresh",
-): Promise<void> {
-  const profile = getAppProfile(appSlug);
-  const requiredKind = profile?.requiredEntitlementPolicyKind;
-  if (requiredKind && entitlementPolicy?.kind !== requiredKind) {
-    throw new Error(`${appSlug} ${action} requires its caller-owned ${requiredKind} policy.`);
-  }
 }
 
 function response(

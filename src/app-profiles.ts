@@ -3,7 +3,7 @@ import {
   type CapabilityDefinition,
   type CapabilityMode,
 } from "./capability-rules.js";
-import { type AppSlug, type LinkedIdentityInput, type OAuthConnectionBinding, type OAuthEntitlementPolicy, type OAuthMode, type Provider } from "./contracts.js";
+import { type AppSlug, type LinkedIdentityInput, type OAuthConnectionBinding, type OAuthMode, type Provider } from "./contracts.js";
 import { entitlementFacts, grantFacts, identityFacts } from "./facts.js";
 
 export type { CapabilityDefinition, CapabilityMode };
@@ -38,13 +38,6 @@ export interface AppProfile {
    * primitive, not a convenience. Compared by URL origin, not prefix.
    */
   allowedReturnOrigins: readonly string[];
-  /**
-   * Some apps require the caller to supply an entitlement policy of a
-   * specific kind on every begin/refresh (ghostlight's caller-owned Discord
-   * role gate). Data instead of a per-slug branch in the private command
-   * plane; absent for apps with no such requirement.
-   */
-  requiredEntitlementPolicyKind?: OAuthEntitlementPolicy["kind"];
   /**
    * The app binds browser completion to its own pending attempt, and the
    * binding is the secrecy of the attempt nonce, which rides readable in the
@@ -195,24 +188,25 @@ const bifrostProfile: AppProfile = {
 const ghostlightProfile: AppProfile = {
   slug: "ghostlight",
   displayName: "Ghostlight Dungeon",
-  profileVersion: "2026-08-22",
-  identityProviders: ["discord"],
-  entitlementSources: ["discord"],
+  profileVersion: "2026-12-02",
+  identityProviders: ["discord", "google"],
+  entitlementSources: [],
   managedConnectionProviders: [],
   allowedReturnOrigins: ["https://yggdrasil.gamecult.org"],
-  requiredEntitlementPolicyKind: "discord_role_access",
+  startRequiresAppCaller: true,
+  mayGrantFirstLogin: true,
   capabilities: [
     {
       key: "app_access",
       mode: "shared",
-      summary: "May enter Ghostlight Dungeon after Heimdall verifies the app-supplied GameCult Discord role policy.",
-      anyOf: gameCultMembership,
+      summary: "Heimdall authenticated this identity for Ghostlight; who may play is the Dungeon's account catalog.",
+      anyOf: [identityFacts.authenticated],
     },
     {
       key: "campaign_play",
       mode: "hybrid",
-      summary: "May play campaigns owned by the authenticated Ghostlight account.",
-      localRequirement: "Ghostlight must combine app_access with local campaign ownership.",
+      summary: "Ghostlight combines a Heimdall sign-in with its own account catalog and campaign ownership.",
+      localRequirement: "Ghostlight combines a Heimdall sign-in with its own account catalog and campaign ownership.",
     },
   ],
 };

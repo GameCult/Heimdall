@@ -197,6 +197,8 @@ async function seedAccountAndSession(store: HeimdallStore, appSlug: AppSlug) {
 
 describe("R21.1: the attempt handle is unreachable from the public start route", () => {
   const legitReturn = "https://yggdrasil.gamecult.org/ghostlight/";
+  // Ghostlight's starts are the app's own (startRequiresAppCaller); what the body may not do is name an attempt handle, even for the app.
+  const ghostlightApp = { "x-heimdall-app-secret": ghostlightSecret };
 
   it("a well-formed browser_completion attemptId is dropped before the state token is signed", async () => {
     const { app, store } = await harness();
@@ -213,7 +215,7 @@ describe("R21.1: the attempt handle is unreachable from the public start route",
       mode: "sign_in",
       returnTo: legitReturn,
       handoff: { kind: "browser_completion", attemptId: attempt.handle },
-    });
+    }, ghostlightApp);
     expect(response.statusCode, response.body).toBe(201);
     expect(response.json().handoff).toEqual({ kind: "browser_completion" });
     const state = jwtPayload(stateOf(response.json()));
@@ -236,7 +238,7 @@ describe("R21.1: the attempt handle is unreachable from the public start route",
     ["empty string", { kind: "browser_completion", attemptId: "" }],
   ])("a %s attemptId never reaches the state token", async (_label, handoff) => {
     const { app } = await harness();
-    const response = await start(app, { appSlug: "ghostlight", mode: "sign_in", returnTo: legitReturn, handoff });
+    const response = await start(app, { appSlug: "ghostlight", mode: "sign_in", returnTo: legitReturn, handoff }, ghostlightApp);
     expect(response.body).not.toContain(planted);
     if (response.statusCode === 201) {
       expect(response.json().handoff).toEqual({ kind: "browser_completion" });
@@ -249,7 +251,7 @@ describe("R21.1: the attempt handle is unreachable from the public start route",
   it("a top-level attemptId / trustedBrowserAttemptId / options field on the body is stripped, never bound", async () => {
     const { app } = await harness();
     for (const extra of [{ attemptId: planted }, { trustedBrowserAttemptId: planted }, { options: { trustedBrowserAttemptId: planted } }]) {
-      const response = await start(app, { appSlug: "ghostlight", mode: "sign_in", returnTo: legitReturn, ...extra });
+      const response = await start(app, { appSlug: "ghostlight", mode: "sign_in", returnTo: legitReturn, ...extra }, ghostlightApp);
       expect(response.statusCode, response.body).toBe(201);
       expect(response.body).not.toContain(planted);
       expect(jwtPayload(stateOf(response.json())).handoff).toEqual({ kind: "browser_completion" });
@@ -300,17 +302,16 @@ describe("R21.1: the attempt handle is unreachable from the public start route",
     const handle = String(receipt.handle);
     const victimState = new URL((receipt.navigation as { url: string }).url).searchParams.get("state") ?? "";
 
-    // Attacker names the victim's handle on the public start route, then
-    // completes as themselves before the victim does.
+    // Attacker names the victim's handle on the public start route: Ghostlight's
+    // start is refused outright without the app's secret, so no state exists to complete.
     const attackerStart = await start(app, {
       appSlug: "ghostlight",
       mode: "sign_in",
       returnTo: legitReturn,
       handoff: { kind: "browser_completion", attemptId: handle },
     });
-    expect(attackerStart.statusCode).toBe(201);
-    const attackerCallback = await completeAs(app, stateOf(attackerStart.json()), "attacker");
-    expect(attackerCallback.statusCode, attackerCallback.body).toBe(201);
+    expect([attackerStart.statusCode, attackerStart.json().error]).toEqual([401, "app_auth_required"]);
+    expect(attackerStart.json().authorizationUrl).toBeUndefined();
     expect((await store.findAuthAttempt("ghostlight", handle))?.status).toBe("pending");
 
     // Victim completes; the handle's single unconsumed slot is still free.
@@ -339,7 +340,7 @@ describe("R21.1: the attempt handle is unreachable from the public start route",
       mode: "sign_in",
       returnTo: legitReturn,
       handoff: { kind: "backend_callback", attemptId: attempt.handle, callbackUrl: "http://127.0.0.1:1/never" },
-    });
+    }, ghostlightApp);
     expect(response.statusCode, response.body).toBe(201);
     // Delivery to port 1 fails; whatever the callback returns, the attempt
     // must be untouched and no completion may be bound to it.
