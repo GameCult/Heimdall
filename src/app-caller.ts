@@ -16,10 +16,6 @@ import { timingSafeEqual } from "node:crypto";
 import { type AppSlug } from "./contracts.js";
 import { type HeimdallConfig } from "./config.js";
 
-import { timingSafeEqual } from "node:crypto";
-import { type AppSlug } from "./contracts.js";
-import { type HeimdallConfig } from "./config.js";
-
 declare const appCallerBrand: unique symbol;
 
 export interface AppCaller {
