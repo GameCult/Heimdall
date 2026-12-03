@@ -16,51 +16,28 @@ import { timingSafeEqual } from "node:crypto";
 import { type AppSlug } from "./contracts.js";
 import { type HeimdallConfig } from "./config.js";
 
-// `{ appSlug }` used to satisfy this type structurally, so any module could
-// construct a caller by writing the literal — nothing but grep discipline
-// stopped an importer from forging one. The symbol brand stops that at
-// compile time, but a cast (`as unknown as AppCaller`) or a JSON round-trip
-// defeats a type-level check trivially; nothing enforced it at runtime. The
-// module-private WeakSet below is the enforcement: brandCaller registers
-// every value it mints, and isAppCaller is the only way a consumer may trust
-// one. A forged literal — even one carrying the symbol key by hand — was
-// never added to the set and is rejected.
-const callerBrand = Symbol("AppCaller");
+import { timingSafeEqual } from "node:crypto";
+import { type AppSlug } from "./contracts.js";
+import { type HeimdallConfig } from "./config.js";
+
+declare const appCallerBrand: unique symbol;
 
 export interface AppCaller {
   readonly appSlug: AppSlug;
-  readonly [callerBrand]: true;
+  readonly [appCallerBrand]: true;
 }
 
-const mintedCallers = new WeakSet<object>();
-
-function brandCaller(appSlug: AppSlug): AppCaller {
-  // Frozen: the brand survives mutation, so without this a legitimately held
-  // caller for one app could be re-slugged into another and stay branded.
-  const caller: AppCaller = Object.freeze({ appSlug, [callerBrand]: true as const });
-  mintedCallers.add(caller);
-  return caller;
-}
-
-/**
- * The runtime half of the brand. `startOAuthFlow` and `refreshAppSession`
- * call this instead of trusting the `AppCaller | null` type alone — a value
- * that is not exactly the object `resolveAppCaller` or
- * `callerFromOpenedEnvelope` returned is never in the set, regardless of
- * shape or cast.
- */
-export function isAppCaller(value: unknown): value is AppCaller {
-  return typeof value === "object" && value !== null && mintedCallers.has(value);
+function makeCaller(appSlug: AppSlug): AppCaller {
+  return { appSlug } as AppCaller;
 }
 
 /**
  * The private command plane already authenticated `appSlug` by opening its
  * envelope with the app's shared secret and checking sourceRuntimeId before
- * ever calling this. It has no header to read, so it cannot go through
- * resolveAppCaller; this is the only other place an AppCaller may be minted.
+ * calling this.
  */
 export function callerFromOpenedEnvelope(appSlug: AppSlug): AppCaller {
-  return brandCaller(appSlug);
+  return makeCaller(appSlug);
 }
 
 /** Timing-safe comparator. The only comparator anywhere a shared secret is checked. */
@@ -91,5 +68,5 @@ export function resolveAppCaller(
   appSlug: AppSlug,
   headers: Record<string, string | string[] | undefined>
 ): AppCaller | null {
-  return secretMatches(config.appSharedSecrets[appSlug], getSharedSecretHeader(headers)) ? brandCaller(appSlug) : null;
+  return secretMatches(config.appSharedSecrets[appSlug], getSharedSecretHeader(headers)) ? makeCaller(appSlug) : null;
 }

@@ -3,7 +3,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { type AppCaller, isAppCaller, resolveAppCaller } from "./app-caller.js";
+import { type AppCaller, resolveAppCaller } from "./app-caller.js";
 import { deliverBackendHandoff, type BackendHandoffPayload } from "./backend-handoff.js";
 import {
   appSlugs,
@@ -749,7 +749,7 @@ export async function startOAuthFlow(
         return { statusCode: 400, body: { error: "link_initiator_conflict", detail: "initiatingAccountId differs from the bearer's account." } };
       }
     } else {
-      if (!isAppCaller(caller) || caller.appSlug !== profile.slug) {
+      if (!caller || caller.appSlug !== profile.slug) {
         return { statusCode: 401, body: { error: "app_auth_required" } };
       }
       if (!input.initiatingAccountId) {
@@ -768,7 +768,7 @@ export async function startOAuthFlow(
   // sign_in. A provider with no re-authentication parameter is refused here,
   // at start, so no step-up ever reaches the person without its step.
   if (input.stepUp) {
-    if (!isAppCaller(caller) || caller.appSlug !== profile.slug) {
+    if (!caller || caller.appSlug !== profile.slug) {
       return { statusCode: 401, body: { error: "app_auth_required" } };
     }
     if (!providerCatalog[provider].stepUpAuthorizationParams) {
@@ -829,7 +829,12 @@ export async function startOAuthFlow(
   if (options?.trustedBrowserAttemptId && handoff.kind === "browser_completion") {
     handoff = { kind: "browser_completion", attemptId: options.trustedBrowserAttemptId };
   }
-  if ((entitlementPolicy || profile.startRequiresAppCaller || input.firstLoginGrant !== undefined || (input.mode === "connect" && input.connection !== undefined)) && (!isAppCaller(caller) || caller.appSlug !== profile.slug)) {
+  const requiresAppCaller =
+    Boolean(entitlementPolicy) ||
+    Boolean(profile.startRequiresAppCaller) ||
+    input.firstLoginGrant !== undefined ||
+    (input.mode === "connect" && input.connection !== undefined);
+  if (requiresAppCaller && (!caller || caller.appSlug !== profile.slug)) {
     return { statusCode: 401, body: { error: "app_auth_required" } };
   }
 
@@ -1327,7 +1332,7 @@ export async function refreshAppSession(
       },
     };
   }
-  if (entitlementPolicies.length > 0 && (!isAppCaller(caller) || caller.appSlug !== appSlug)) {
+  if (entitlementPolicies.length > 0 && (!caller || caller.appSlug !== appSlug)) {
     return { statusCode: 401, body: { error: "app_auth_required" } };
   }
 
