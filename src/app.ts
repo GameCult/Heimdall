@@ -25,7 +25,6 @@ import {
   type Provider,
 } from "./contracts.js";
 import { issueAccessClaim, proofCovers, proofTier, signAssertedStepUpClaim, STEP_UP_PROOF_TTL_SECONDS, type IssueAccessClaimInput } from "./claims.js";
-import { FixedWindowBudget, type FixedWindowLimit } from "./fixed-window.js";
 import { builtInAppProfiles, getAppProfile, isAllowedReturnOrigin, serializeAppProfile, admitsProviderForMode, callbackMint, isUsableConnectionTarget } from "./app-profiles.js";
 import { renderBrowserHandoffPage } from "./browser-handoff.js";
 import { consentText, digestOfText, grantViews, GRANTS_PATH, renderConsentPage, renderGrantsPage, type ConsentAsk } from "./consent.js";
@@ -974,43 +973,16 @@ async function resolveAccessAccount(
   return (await resolveBearer(ctx, authorization))?.accountId ?? null;
 }
 
-/** What an app may spend asserting step-up proofs: per member account, and per calling app. */
-export const STEP_UP_ASSERT_LIMITS: { account: FixedWindowLimit; app: FixedWindowLimit; notPermitted: FixedWindowLimit } = {
-  account: { max: 10, windowMs: 600_000 },
-  app: { max: 120, windowMs: 60_000 },
-  // An app whose profile has no grant, holding its own secret: a handful of refusals per window, no more.
-  notPermitted: { max: 5, windowMs: 60_000 },
-};
-
-export interface StepUpAssertBudgets {
-  account: FixedWindowBudget;
-  app: FixedWindowBudget;
-  notPermitted: FixedWindowBudget;
-}
-
-export function createStepUpAssertBudgets(now: () => number = () => Date.now()): StepUpAssertBudgets {
-  return {
-    account: new FixedWindowBudget(STEP_UP_ASSERT_LIMITS.account, now),
-    app: new FixedWindowBudget(STEP_UP_ASSERT_LIMITS.app, now),
-    notPermitted: new FixedWindowBudget(STEP_UP_ASSERT_LIMITS.notPermitted, now),
-  };
-}
-
 /**
  * POST /v1/apps/{app}/step-up. The app says its member just passed a factor
  * the app checked; Heimdall cannot see the factor, so the word is bounded by
  * what the route demands: the app's secret AND the member's live bearer for
- * that same app, the profile's explicit grant and method allowlist, a nonce
- * spent once per session, and a rate per account and per app. Every
- * refusal after the secret verified is recorded, except that a flood is not:
- * a rate-limited refusal is recorded once per window per budget (its first),
- * and an app without the grant is recorded once per window; a request without
- * the secret writes nothing, since anyone can send one. The audit rows carry a digest of
- * the nonce, never the nonce, the bearer or the secret.
+ * that same app, the profile's explicit grant and method allowlist, and a nonce
+ * spent once per session. Every refusal after the secret verifies is audited
+ * with a digest of the nonce, never the nonce, the bearer or the secret.
  */
 export async function assertStepUp(
   ctx: Pick<HeimdallRuntimeContext, "config" | "keys" | "store">,
-  budgets: StepUpAssertBudgets,
   appSlug: AppSlug,
   headers: Record<string, string | string[] | undefined>,
   input: { method: string; nonce: string }
@@ -1022,31 +994,25 @@ export async function assertStepUp(
   const permitted = getAppProfile(appSlug)?.stepUpAssertion;
   let known: { accountId: string; sessionId: string } | undefined;
   let nonceDigest: string | undefined;
-  let tripped: string | undefined;
-  const refuse = async (statusCode: number, error: string, extra: Record<string, unknown> = {}, record = true): Promise<HandlerResult> => {
-    if (!record) return { statusCode, body: { error, ...extra } };
+  const refuse = async (statusCode: number, error: string, extra: Record<string, unknown> = {}): Promise<HandlerResult> => {
     await store.createAuditEvent({
       ...(known ? { accountId: known.accountId, sessionId: known.sessionId } : {}),
       appSlug,
       eventType: "step_up_assertion_refused",
-      eventPayloadJson: { outcome: "refused", code: error, budget: tripped ?? null, method: permitted?.methods.includes(input.method) ? input.method : null, nonceDigest: nonceDigest ?? null },
+      eventPayloadJson: {
+        outcome: "refused",
+        code: error,
+        method: permitted?.methods.includes(input.method) ? input.method : null,
+        nonceDigest: nonceDigest ?? null,
+      },
       createdAt: new Date().toISOString(),
     });
     return { statusCode, body: { error, ...extra } };
   };
-  // Audit only the first denial of a window: the rows record that a budget tripped, not every request behind it.
-  const limited = (budget: string, spent: { n: number; retryAfterSeconds: number }, max: number) => {
-    tripped = budget;
-    return refuse(429, "step_up_rate_limited", { retryAfterSeconds: spent.retryAfterSeconds }, spent.n === max + 1);
-  };
 
   if (!permitted) {
-    const spent = budgets.notPermitted.spend(appSlug);
-    if (spent.retryAfterSeconds) return limited("notPermitted", spent, STEP_UP_ASSERT_LIMITS.notPermitted.max);
-    return refuse(403, "step_up_assertion_not_permitted", { detail: `${appSlug} may not assert step-up proofs.` }, spent.n === 1);
+    return refuse(403, "step_up_assertion_not_permitted", { detail: `${appSlug} may not assert step-up proofs.` });
   }
-  const appSpent = budgets.app.spend(appSlug);
-  if (appSpent.retryAfterSeconds) return limited("app", appSpent, STEP_UP_ASSERT_LIMITS.app.max);
 
   const bearer = await resolveBearer(ctx, headers.authorization as string | undefined);
   if (!bearer) {
@@ -1057,8 +1023,6 @@ export async function assertStepUp(
   if (bearer.claims.aud !== appSlug) {
     return refuse(403, "bearer_app_mismatch", { detail: `The access token was not issued to ${appSlug}.` });
   }
-  const accountSpent = budgets.account.spend(bearer.accountId);
-  if (accountSpent.retryAfterSeconds) return limited("account", accountSpent, STEP_UP_ASSERT_LIMITS.account.max);
 
   nonceDigest = createHash("sha256").update(`heimdall-step-up-nonce\0${sessionId}\0${input.nonce}`).digest("hex");
   if (!permitted.methods.includes(input.method)) {
@@ -2773,7 +2737,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   );
 
   // An app asserting that a member just passed a factor it checked: see assertStepUp.
-  const stepUpBudgets = createStepUpAssertBudgets();
   app.post<{ Params: { appSlug: AppSlug }; Body: { method: string; nonce: string } }>(
     "/v1/apps/:appSlug/step-up",
     {
@@ -2797,7 +2760,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       },
     },
     async (request, reply) => {
-      const result = await assertStepUp({ config, keys, store }, stepUpBudgets, request.params.appSlug, request.headers, request.body);
+      const result = await assertStepUp({ config, keys, store }, request.params.appSlug, request.headers, request.body);
       reply.code(result.statusCode).header("cache-control", "no-store");
       return result.body;
     }

@@ -286,14 +286,11 @@ export function isAllowedReturnOrigin(profile: AppProfile, returnTo: string): bo
 }
 
 /**
- * A connection target names something: at least one letter or number that is
- * not a default-ignorable code point (the Hangul and Khmer fillers are letters
- * that render as nothing). An allowlist, so marks, private-use, unassigned and
- * surrogate code points and symbols cannot stand in for a name. The one
- * definition the start gate and the callback mint both use.
+ * A connection target names something: non-empty after trimming whitespace.
+ * The one definition the start gate and the callback mint both use.
  */
 export function isUsableConnectionTarget(targetId: string): boolean {
-  return /(?![\p{Default_Ignorable_Code_Point}])[\p{L}\p{N}]/u.test(targetId);
+  return targetId.trim().length > 0;
 }
 
 /**

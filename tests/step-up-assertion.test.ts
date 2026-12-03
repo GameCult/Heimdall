@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { buildApp, STEP_UP_ASSERT_LIMITS } from "../src/app.js";
+import { buildApp } from "../src/app.js";
 import { builtInAppProfiles } from "../src/app-profiles.js";
 import { issueAccessClaim } from "../src/claims.js";
 import { type Provider } from "../src/contracts.js";
@@ -309,85 +309,6 @@ describe("the method and the nonce", () => {
     apps.push(again);
     const res = await again.inject({ method: "POST", url: "/v1/apps/bifrost/step-up", headers: { ...appAuth, ...bearer(m.token) }, payload: { method: "bifrost-passkey", nonce: nonce("a") } });
     expect(refused(res)).toEqual([409, "step_up_nonce_replayed"]);
-  });
-});
-
-describe("rate limits", () => {
-  it("trips per account, leaves other accounts alone, and turns over with the window", async () => {
-    const r = await rig();
-    const m = await member(r);
-    const other = await member(r);
-    vi.useFakeTimers({ toFake: ["Date"] });
-    for (let i = 0; i < STEP_UP_ASSERT_LIMITS.account.max; i += 1) {
-      expect((await assertStepUp(r, { token: m.token, nonce: nonce(`r${i}`) })).statusCode, `attempt ${i}`).toBe(201);
-    }
-    const tripped = await assertStepUp(r, { token: m.token, nonce: nonce("over") });
-    expect(refused(tripped)).toEqual([429, "step_up_rate_limited"]);
-    expect(tripped.json().retryAfterSeconds).toBeGreaterThan(0);
-    expect(tripped.json()).not.toHaveProperty("accessToken");
-    expect((await assertStepUp(r, { token: other.token })).statusCode).toBe(201);
-    vi.setSystemTime(Date.now() + STEP_UP_ASSERT_LIMITS.account.windowMs + 1000);
-    expect((await assertStepUp(r, { token: m.token, nonce: nonce("after") })).statusCode).toBe(201);
-    // The tripped attempt did not spend its nonce.
-    expect((await assertStepUp(r, { token: m.token, nonce: nonce("over") })).statusCode).toBe(201);
-  });
-
-  it("trips per app across accounts, counting attempts that failed their bearer", async () => {
-    const r = await rig();
-    const m = await member(r);
-    vi.useFakeTimers({ toFake: ["Date"] });
-    for (let i = 0; i < STEP_UP_ASSERT_LIMITS.app.max; i += 1) {
-      expect((await assertStepUp(r, { token: "garbage", nonce: nonce(`g${i}`) })).statusCode).toBe(401);
-    }
-    expect(refused(await assertStepUp(r, { token: m.token }))).toEqual([429, "step_up_rate_limited"]);
-    vi.setSystemTime(Date.now() + STEP_UP_ASSERT_LIMITS.app.windowMs + 1000);
-    expect((await assertStepUp(r, { token: m.token })).statusCode).toBe(201);
-  });
-});
-
-describe("flood handling", () => {
-  it("the not-permitted budget is per app: one app's flood neither blocks bifrost's own call nor another ungranted app's first refusal", async () => {
-    const r = await rig();
-    const sp = await member(r, "streampixels");
-    const rp = await member(r, "repixelizer");
-    const b = await member(r);
-    const as = (app: string, appSecret: string, token: string, i: number) => assertStepUp(r, { app, headers: { "x-heimdall-app-secret": appSecret }, token, nonce: nonce(`i${i}`) });
-    for (let i = 0; i < 50; i += 1) await as("streampixels", "streampixels-secret", sp.token, i);
-    expect((await as("streampixels", "streampixels-secret", sp.token, 99)).statusCode).toBe(429);
-    expect(refused(await as("repixelizer", "repixelizer-secret", rp.token, 1))).toEqual([403, "step_up_assertion_not_permitted"]);
-    expect((await assertStepUp(r, { token: b.token })).statusCode).toBe(201);
-  });
-
-  it("a flood is not an audit flood: an app without the grant is audited once per window, a tripped budget once per window", async () => {
-    const r = await rig();
-    const sp = await member(r, "streampixels");
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const codes: Record<number, number> = {};
-    for (let i = 0; i < 500; i += 1) {
-      const res = await assertStepUp(r, { app: "streampixels", headers: { "x-heimdall-app-secret": "streampixels-secret" }, token: sp.token, nonce: nonce(`f${i}`) });
-      codes[res.statusCode] = (codes[res.statusCode] ?? 0) + 1;
-    }
-    expect(codes).toEqual({ 403: STEP_UP_ASSERT_LIMITS.notPermitted.max, 429: 500 - STEP_UP_ASSERT_LIMITS.notPermitted.max });
-    const rows = (code: string) => auditOf(r, "step_up_assertion_refused").filter((e) => e.eventPayloadJson.code === code);
-    expect(rows("step_up_assertion_not_permitted")).toHaveLength(1);
-    expect(rows("step_up_rate_limited")).toHaveLength(1);
-    expect(rows("step_up_rate_limited")[0]!.eventPayloadJson.budget).toBe("notPermitted");
-    vi.setSystemTime(Date.now() + STEP_UP_ASSERT_LIMITS.notPermitted.windowMs + 1000);
-    await assertStepUp(r, { app: "streampixels", headers: { "x-heimdall-app-secret": "streampixels-secret" }, token: sp.token });
-    expect(rows("step_up_assertion_not_permitted")).toHaveLength(2);
-
-    // The same for the granted app's per-app and per-account budgets.
-    const m = await member(r);
-    const before = r.audit.length;
-    for (let i = 0; i < 300; i += 1) await assertStepUp(r, { token: "garbage", nonce: nonce(`g${i}`) });
-    expect(r.audit.length - before, "garbage-bearer refusals up to the budget, then one row for the trip").toBe(STEP_UP_ASSERT_LIMITS.app.max + 1);
-    vi.setSystemTime(Date.now() + STEP_UP_ASSERT_LIMITS.app.windowMs + 1000);
-    const mark = r.audit.length;
-    for (let i = 0; i < 30; i += 1) await assertStepUp(r, { token: m.token, nonce: nonce(`a${i}`) });
-    const accountRows = r.audit.slice(mark);
-    expect(accountRows.filter((e) => e.eventType === "step_up_asserted")).toHaveLength(STEP_UP_ASSERT_LIMITS.account.max);
-    const trips = accountRows.filter((e) => e.eventPayloadJson.code === "step_up_rate_limited");
-    expect(trips.map((e) => e.eventPayloadJson.budget)).toEqual(["account"]);
   });
 });
 
