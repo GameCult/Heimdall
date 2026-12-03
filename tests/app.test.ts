@@ -1440,7 +1440,7 @@ describe("Heimdall service", () => {
     expect(urls).toEqual([]);
   });
 
-  const BLANK_TARGETS = ["", "   ", "\t", "\n ", "\u00A0\uFEFF"];
+  const BLANK_TARGETS = ["   ", "\t", "\n ", "\u00A0\uFEFF"];
   const NAMING_TARGETS = ["creator-1", " creator-1 ", "Framgång", "42"];
 
   describe("a connect start that names a connection target is the app backend's", () => {

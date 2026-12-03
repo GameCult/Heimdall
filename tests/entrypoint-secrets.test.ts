@@ -26,10 +26,23 @@ function canaryTokenKey(): string {
   return `${CANARY}key`.padEnd(43, "A") + "=";
 }
 
+function killProcessTree(child: ReturnType<typeof spawn>): void {
+  if (process.platform !== "win32" && child.pid) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+      return;
+    } catch {
+      // fall through if already exited
+    }
+  }
+  child.kill("SIGKILL");
+}
+
 function runEntrypoint(name: string, env: Record<string, string>): Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [tsxCli, "src/index.ts"], {
       cwd: repoRoot,
+      detached: process.platform !== "win32",
       env: {
         PATH: process.env.PATH ?? "",
         HOME: scratch,
@@ -43,7 +56,7 @@ function runEntrypoint(name: string, env: Record<string, string>): Promise<{ cod
     let output = "";
     child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
     child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
-    const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+    const timer = setTimeout(() => killProcessTree(child), 30_000);
     child.on("error", reject);
     child.on("close", (code, signal) => {
       clearTimeout(timer);
@@ -81,6 +94,7 @@ describe("entrypoint startup and secret redaction smoke checks", () => {
     const output = await new Promise<string>((resolve, reject) => {
       const child = spawn(process.execPath, [tsxCli, "src/index.ts"], {
         cwd: repoRoot,
+        detached: process.platform !== "win32",
         env: {
           PATH: process.env.PATH ?? "",
           HOME: scratch,
@@ -104,7 +118,7 @@ describe("entrypoint startup and secret redaction smoke checks", () => {
         stopping = true;
         finishErr = err;
         clearTimeout(timer);
-        child.kill("SIGKILL");
+        killProcessTree(child);
       };
 
       const onData = (chunk: Buffer) => {
