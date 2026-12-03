@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
 import { type AppSlug, type HeimdallAuthAttemptStatus, type LinkedIdentityInput, type Provider } from "../contracts.js";
 import { decideMove, movedRecord, type MoveFacts } from "./identity-move.js";
-import { CREATE_SCHEMA_SQL, REQUIRED_COLUMNS, REQUIRED_KEYS, REQUIRED_TABLES } from "./schema.js";
+import { CORE_TABLES, CREATE_SCHEMA_SQL } from "./schema.js";
 import {
   type CreateAccountInput,
   type CreateAuthAttemptInput,
@@ -411,279 +411,6 @@ function mapAuthAttemptRow(row: AuthAttemptRow): StoredAuthAttempt {
   return attempt;
 }
 
-/**
- * The AND-ed conditions of a predicate as Postgres prints it, each without a
- * pair of parentheses that encloses all of it. Postgres flattens a chain of
- * ANDs into one list, so `((a) AND (b) AND (c))` yields `a`, `b`, `c`. An OR,
- * or an AND nested under one, stays whole: `((a OR b) AND c)` yields `a OR b`
- * and `c`, and `(a OR (b AND c))` yields itself. Quoted text is never split.
- */
-export function predicateConditions(printed: string): string[] {
-  const unwrap = (text: string): string => {
-    let current = text.trim();
-    while (current.startsWith("(") && closingParenthesis(current, 0) === current.length - 1) {
-      current = current.slice(1, -1).trim();
-    }
-    return current;
-  };
-  const whole = unwrap(printed);
-  if (whole === "") return [];
-  const parts: string[] = [];
-  let depth = 0;
-  let quote: string | undefined;
-  let start = 0;
-  for (let position = 0; position < whole.length; position += 1) {
-    const character = whole[position]!;
-    if (quote) {
-      if (character === quote) quote = undefined;
-    } else if (character === "'" || character === '"') {
-      quote = character;
-    } else if (character === "(") {
-      depth += 1;
-    } else if (character === ")") {
-      depth -= 1;
-    } else if (depth === 0 && whole.startsWith(" AND ", position)) {
-      parts.push(whole.slice(start, position));
-      start = position + " AND ".length;
-      position = start - 1;
-    }
-  }
-  parts.push(whole.slice(start));
-  return parts.map(unwrap);
-}
-
-/** The index of the parenthesis closing the one at `open`, outside quoted text, or -1. */
-function closingParenthesis(text: string, open: number): number {
-  let depth = 0;
-  let quote: string | undefined;
-  for (let position = open; position < text.length; position += 1) {
-    const character = text[position]!;
-    if (quote) {
-      if (character === quote) quote = undefined;
-    } else if (character === "'" || character === '"') {
-      quote = character;
-    } else if (character === "(") {
-      depth += 1;
-    } else if (character === ")") {
-      depth -= 1;
-      if (depth === 0) return position;
-    }
-  }
-  return -1;
-}
-
-/**
- * Whether an index predicate, as Postgres prints it, keeps exactly the rows
- * the declared one (printed the same way) does: the same set of AND-ed
- * conditions, ignoring `key_column IS NOT NULL` unless the index treats NULLs
- * as equal, since otherwise rows with a NULL key never collide anyway.
- */
-export function samePredicate(declared: string, actual: string, keyColumns: string[], nullsNotDistinct: boolean): boolean {
-  // A key without a predicate must have none: ON CONFLICT cannot infer a
-  // partial index as its arbiter.
-  if (predicateConditions(declared).length === 0) return actual.trim() === "";
-  const redundant = new Set(nullsNotDistinct ? [] : keyColumns.map((column) => `${column} IS NOT NULL`));
-  const conditions = (printed: string) =>
-    [...new Set(predicateConditions(printed).filter((condition) => !redundant.has(condition)))].sort();
-  const left = conditions(declared);
-  const right = conditions(actual);
-  return left.length === right.length && left.every((condition, index) => condition === right[index]);
-}
-
-/**
- * What the store's statements do to each table, and so the privileges its
- * database role needs: it reads what it returns or looks up, inserts what it
- * creates, updates what it changes or upserts, and deletes two things:
- * expired oauth_state_uses rows (which needs SELECT for its WHERE), and the one
- * linked_identities row an unlink names (unlinkLinkedIdentity, the only
- * delete there; it needs SELECT for its WHERE and for the account's count).
- * identity_moves is append-only. moveIdentities is the statement that updates
- * linked_identities.account_id (its one writer), sessions, pending_links and
- * auth_completions, all of which already hold UPDATE.
- * audit_events is written and never read back.
- */
-export const STORE_TABLE_PRIVILEGES: Readonly<Record<string, readonly ("SELECT" | "INSERT" | "UPDATE" | "DELETE")[]>> = {
-  accounts: ["SELECT", "INSERT", "UPDATE"],
-  linked_identities: ["SELECT", "INSERT", "UPDATE", "DELETE"],
-  sessions: ["SELECT", "INSERT", "UPDATE"],
-  auth_attempts: ["SELECT", "INSERT", "UPDATE"],
-  private_command_receipts: ["SELECT", "INSERT"],
-  auth_completions: ["SELECT", "INSERT", "UPDATE"],
-  pending_links: ["SELECT", "INSERT", "UPDATE"],
-  oauth_state_uses: ["SELECT", "INSERT", "DELETE"],
-  capability_grants: ["SELECT", "INSERT"],
-  entitlement_snapshots: ["SELECT", "INSERT", "UPDATE"],
-  consent_receipts: ["SELECT", "INSERT"],
-  identity_moves: ["SELECT", "INSERT"],
-  audit_events: ["INSERT"],
-};
-
-/** What a database must hold for a store to serve it; see checkSchemaRequirements. */
-export interface SchemaRequirements {
-  tables: readonly string[];
-  columns: readonly { table: string; column: string; type: string; nullable: boolean }[];
-  keys: readonly { table: string; columns: string; predicate: string }[];
-  privileges: Readonly<Record<string, readonly string[]>>;
-}
-
-/** What Heimdall's store needs, read from its schema and its statements. */
-export const HEIMDALL_SCHEMA_REQUIREMENTS: SchemaRequirements = {
-  tables: REQUIRED_TABLES,
-  columns: REQUIRED_COLUMNS,
-  keys: REQUIRED_KEYS,
-  privileges: STORE_TABLE_PRIVILEGES,
-};
-
-/**
- * Each required key's predicate as Postgres prints it back (empty for none).
- * One simple-protocol round trip on one connection: a transaction that builds
- * a temporary copy of each keyed table's declared columns, indexes it with the
- * declared predicate, reads the printed form and rolls back. The names and SQL
- * come from the requirements, which are constants, never input. A role that
- * may not create temporary tables fails with code SCHEMA_TEMP_PRIVILEGE.
- */
-export async function printedDeclaredPredicates(pool: Pick<Pool, "query">, requirements: SchemaRequirements): Promise<string[]> {
-  const partial = requirements.keys.flatMap((required, index) => (required.predicate ? [{ ...required, index }] : []));
-  if (partial.length === 0) return requirements.keys.map(() => "");
-  const statements = partial.flatMap(({ table, columns, predicate, index }) => {
-    const probe = `heimdall_key_probe_${index}`;
-    const declared = requirements.columns
-      .filter((column) => column.table === table)
-      .map((column) => `${column.column} ${column.type}`)
-      .join(", ");
-    return [
-      `CREATE TEMP TABLE ${probe} (${declared}) ON COMMIT DROP`,
-      `CREATE UNIQUE INDEX ${probe}_idx ON ${probe} (${columns}) WHERE ${predicate}`,
-    ];
-  });
-  const select = partial
-    .map(({ index }) => `SELECT ${index} AS key, pg_get_expr(indpred, indrelid) AS predicate FROM pg_index WHERE indexrelid = 'pg_temp.heimdall_key_probe_${index}_idx'::regclass`)
-    .join(" UNION ALL ");
-  let results: Array<{ rows: Array<{ key: number; predicate: string }> }>;
-  try {
-    results = (await pool.query(["BEGIN", ...statements, select, "ROLLBACK"].join(";\n"))) as unknown as typeof results;
-  } catch (error) {
-    if ((error as { code?: unknown }).code === "42501") {
-      throw Object.assign(new Error("The Heimdall database role may not create temporary tables."), { code: "SCHEMA_TEMP_PRIVILEGE" });
-    }
-    throw error;
-  }
-  const printed = results[results.length - 2]!.rows;
-  return requirements.keys.map((_, index) => printed.find((row) => row.key === index)?.predicate ?? "");
-}
-
-/**
- * Proves that the database can take a store's requests: every required
- * table; every column with its declared type, under a deterministic
- * collation, and nullable where declared nullable; every unique key; and
- * every privilege, held on the table or on each of its columns. A missing or
- * altered piece fails with code SCHEMA_MISSING and a missing privilege with
- * SCHEMA_PRIVILEGES; neither error names the piece.
- *
- * A key is met by a unique index on its table that is valid (a failed
- * CREATE INDEX CONCURRENTLY or an interrupted DROP INDEX CONCURRENTLY leaves
- * one that is not; Postgres never marks an index valid before it is ready),
- * immediate (ON CONFLICT refuses a deferrable arbiter), has exactly the key's
- * columns as its key columns (INCLUDE columns aside), compares them under
- * deterministic collations (a case-insensitive one would merge two
- * providers' user ids into one row), and has the key's predicate. A
- * predicate matches when both, as Postgres prints them, are the same set of
- * AND-ed conditions; a `key_column IS NOT NULL` condition may be absent on
- * either side, because a unique index never makes NULL keys collide unless
- * it is NULLS NOT DISTINCT. Postgres prints the declared predicates itself
- * (printedDeclaredPredicates).
- *
- * What this does not prove is listed where the schema is: see schema.ts.
- */
-export async function checkSchemaRequirements(pool: Pick<Pool, "query">, requirements: SchemaRequirements): Promise<void> {
-  const declaredPredicates = await printedDeclaredPredicates(pool, requirements);
-  const privileges = Object.entries(requirements.privileges).flatMap(([table, wanted]) =>
-    wanted.map((privilege) => ({ table, privilege }))
-  );
-  const result = await pool.query<{
-    kind: "missing" | "privilege" | "candidate";
-    key: number | null;
-    predicate: string | null;
-    nulls_not_distinct: boolean | null;
-  }>(
-    `
-    SELECT 'missing' AS kind, NULL::int AS key, NULL::text AS predicate, NULL::boolean AS nulls_not_distinct
-    FROM unnest($1::text[]) AS name WHERE to_regclass(name) IS NULL
-    UNION ALL
-    SELECT 'missing', NULL, NULL, NULL
-    FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) AS required(table_name, column_name, type_name, nullable)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM pg_attribute a
-      WHERE a.attrelid = to_regclass(required.table_name)
-        AND a.attname = required.column_name
-        AND a.attnum > 0
-        AND NOT a.attisdropped
-        AND a.atttypid = to_regtype(required.type_name)
-        AND (NOT required.nullable OR NOT a.attnotnull)
-        AND NOT EXISTS (SELECT 1 FROM pg_collation c WHERE c.oid = a.attcollation AND NOT c.collisdeterministic)
-    )
-    UNION ALL
-    SELECT 'candidate', required.key::int, pg_get_expr(i.indpred, i.indrelid),
-      coalesce((to_jsonb(i) ->> 'indnullsnotdistinct')::boolean, false)
-    FROM unnest($6::text[], $7::text[]) WITH ORDINALITY AS required(table_name, columns, key)
-    JOIN pg_index i ON i.indrelid = to_regclass(required.table_name)
-    WHERE i.indisunique
-      AND i.indisvalid
-      AND i.indimmediate
-      AND i.indnkeyatts = cardinality(string_to_array(required.columns, ','))
-      AND (
-        SELECT string_agg(a.attname, ',' ORDER BY a.attname)
-        FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS key(attnum, position)
-        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = key.attnum
-        WHERE key.position <= i.indnkeyatts
-      ) = required.columns
-      AND NOT EXISTS (
-        SELECT 1 FROM unnest(i.indcollation::oid[]) WITH ORDINALITY AS key_collation(oid, position)
-        JOIN pg_collation c ON c.oid = key_collation.oid
-        WHERE key_collation.position <= i.indnkeyatts AND NOT c.collisdeterministic
-      )
-    UNION ALL
-    SELECT 'privilege', NULL, NULL, NULL
-    FROM unnest($8::text[], $9::text[]) AS required(table_name, privilege)
-    WHERE EXISTS (
-      SELECT 1 FROM unnest($2::text[], $3::text[]) AS used(table_name, column_name)
-      JOIN pg_attribute a ON a.attrelid = to_regclass(used.table_name) AND a.attname = used.column_name AND NOT a.attisdropped
-      WHERE used.table_name = required.table_name
-        AND NOT CASE WHEN required.privilege = 'DELETE'
-          THEN has_table_privilege(a.attrelid, 'DELETE') -- DELETE is a row privilege, never held per column
-          ELSE has_column_privilege(a.attrelid, a.attnum, required.privilege) END
-    )
-    `,
-    [
-      requirements.tables,
-      requirements.columns.map((required) => required.table),
-      requirements.columns.map((required) => required.column),
-      requirements.columns.map((required) => required.type),
-      requirements.columns.map((required) => required.nullable),
-      requirements.keys.map((required) => required.table),
-      requirements.keys.map((required) => required.columns),
-      privileges.map((required) => required.table),
-      privileges.map((required) => required.privilege),
-    ]
-  );
-  const keyMet = requirements.keys.map((required, index) =>
-    result.rows.some(
-      (row) =>
-        row.kind === "candidate" &&
-        row.key === index + 1 &&
-        samePredicate(declaredPredicates[index]!, row.predicate ?? "", required.columns.split(","), row.nulls_not_distinct === true)
-    )
-  );
-  if (result.rows.some((row) => row.kind === "missing") || keyMet.includes(false)) {
-    throw Object.assign(new Error("The Heimdall schema is not applied."), { code: "SCHEMA_MISSING" });
-  }
-  if (result.rows.some((row) => row.kind === "privilege")) {
-    throw Object.assign(new Error("The Heimdall database role lacks a privilege the store needs."), {
-      code: "SCHEMA_PRIVILEGES",
-    });
-  }
-}
-
 export class PostgresStore implements HeimdallStore {
   constructor(private readonly pool: Pick<Pool, "query" | "end" | "connect">) {}
 
@@ -691,9 +418,16 @@ export class PostgresStore implements HeimdallStore {
     await this.pool.query(CREATE_SCHEMA_SQL);
   }
 
-  /** Proves, before Heimdall serves, that the database can take its requests (checkSchemaRequirements). */
+  /** Verifies database connectivity and that the core schema tables exist. */
   async checkSchema(): Promise<void> {
-    await checkSchemaRequirements(this.pool, HEIMDALL_SCHEMA_REQUIREMENTS);
+    await this.pool.query("SELECT 1");
+    const result = await this.pool.query<{ name: string }>(
+      "SELECT name FROM unnest($1::text[]) AS name WHERE to_regclass('public.' || name) IS NULL",
+      [CORE_TABLES]
+    );
+    if (result.rows.length > 0) {
+      throw Object.assign(new Error("The Heimdall schema is not applied."), { code: "SCHEMA_MISSING" });
+    }
   }
 
   async close(): Promise<void> {

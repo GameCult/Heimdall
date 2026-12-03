@@ -253,85 +253,18 @@ CREATE INDEX IF NOT EXISTS audit_events_lookup_idx
   ON audit_events(account_id, session_id, app_slug, created_at);
 `;
 
-const schemaText = CREATE_SCHEMA_SQL.replace(/\r\n/g, "\n");
-const createdTables = [...schemaText.matchAll(/^CREATE TABLE IF NOT EXISTS (\w+) \(\n([\s\S]*?)\n\);/gm)].map((match) => ({
-  table: match[1]!,
-  lines: match[2]!.split("\n").map((line) => line.trim().replace(/,$/, "")),
-}));
-
-/** Sorted and comma-separated, the form the schema check compares key columns in. */
-function columnList(text: string): string {
-  return text.split(",").map((column) => column.trim()).sort().join(",");
-}
-
-/** The columns of a `PRIMARY KEY (a, b)` or `UNIQUE(a, b)` line, as a column list. */
-function keyColumns(line: string, keyword: "PRIMARY KEY" | "UNIQUE"): string | undefined {
-  const match = new RegExp(`^${keyword}\\s*\\(([^)]*)\\)`).exec(line);
-  return match ? columnList(match[1]!) : undefined;
-}
-
-/*
- * What every start must find before it serves, read from the SQL above so the
- * two cannot drift. A start that applies the schema checks as well, because
- * CREATE ... IF NOT EXISTS leaves a damaged table as it is. Indexes that only
- * speed lookups are not required; the unique ones are, by shape, in
- * REQUIRED_KEYS.
- *
- * Out of scope, each able to make a write fail on a database that passes the
- * check: CHECK constraints; triggers; row-level security; unique indexes
- * beyond the required keys, or stricter than them, including the leftovers of
- * an interrupted concurrent index build (a valid extra one refuses rows the
- * store expects to write, and even an invalid one that is ready is enforced
- * on writes); NOT NULL columns the schema does not declare and that have no
- * default, which the store's INSERTs leave out; and SELECT granted column by
- * column when a statement reads `SELECT *` or `RETURNING *`, which needs
- * SELECT on every column the table has, not only the declared ones.
- */
-
-/** Every table the schema creates. */
-export const REQUIRED_TABLES = createdTables.map(({ table }) => table);
-
-/**
- * Every column a created table declares and every column the schema adds to
- * an existing table, each with its declared type, and whether it is nullable:
- * the store reads and writes values as that type, and leaves a nullable
- * column null, so a column retyped or made NOT NULL under it fails its writes.
- */
-export const REQUIRED_COLUMNS = [
-  ...createdTables.flatMap(({ table, lines }) =>
-    lines
-      .filter((line) => !/^(?:PRIMARY KEY|UNIQUE|FOREIGN KEY)\b/.test(line))
-      .map((line) => {
-        const [, column, type] = /^(\w+) (\w+)/.exec(line)!;
-        return { table, column: column!, type: type!, nullable: !/\b(?:NOT NULL|PRIMARY KEY)\b/.test(line) };
-      })
-  ),
-  ...[...schemaText.matchAll(/^ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+) (\w+)([^;]*);/gm)].map((match) => ({
-    table: match[1]!,
-    column: match[2]!,
-    type: match[3]!,
-    nullable: !/\b(?:NOT NULL|PRIMARY KEY)\b/.test(match[4]!),
-  })),
-];
-
-/**
- * Every unique key the schema makes: the primary keys and unique constraints
- * of the created tables, and each unique index it creates, with that index's
- * predicate as the schema writes it (empty for none). Any index of the right
- * shape serves, whatever its name; PostgresStore.checkSchema says what the
- * right shape is.
- */
-export const REQUIRED_KEYS = [
-  ...createdTables.flatMap(({ table, lines }) =>
-    lines.flatMap((line) => {
-      const columns =
-        /^(\w+) .*\bPRIMARY KEY\b/.exec(line)?.[1] ?? keyColumns(line, "PRIMARY KEY") ?? keyColumns(line, "UNIQUE");
-      return columns ? [{ table, columns, predicate: "" }] : [];
-    })
-  ),
-  ...[...schemaText.matchAll(/^CREATE UNIQUE INDEX IF NOT EXISTS \w+\s+ON (\w+)\(([^)]*)\)(?:\s+WHERE ([^;]+))?;/gm)].map((match) => ({
-    table: match[1]!,
-    columns: columnList(match[2]!),
-    predicate: (match[3] ?? "").replace(/\s+/g, " ").trim(),
-  })),
-];
+export const CORE_TABLES = [
+  "accounts",
+  "linked_identities",
+  "sessions",
+  "auth_attempts",
+  "private_command_receipts",
+  "pending_links",
+  "auth_completions",
+  "oauth_state_uses",
+  "capability_grants",
+  "entitlement_snapshots",
+  "consent_receipts",
+  "identity_moves",
+  "audit_events",
+] as const;

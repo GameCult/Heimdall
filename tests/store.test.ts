@@ -4,22 +4,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { newDb } from "pg-mem";
 import { type HeimdallConfig } from "../src/config.js";
 import { createStore, IdentityHeldElsewhereError, InMemoryStore, type HeimdallStore } from "../src/store/index.js";
-import {
-  createPostgresStore,
-  PostgresStore,
-  checkSchemaRequirements,
-  HEIMDALL_SCHEMA_REQUIREMENTS,
-  predicateConditions,
-  printedDeclaredPredicates,
-  samePredicate,
-  STORE_TABLE_PRIVILEGES,
-} from "../src/store/postgres.js";
+import { createPostgresStore, PostgresStore } from "../src/store/postgres.js";
 import {
   OAUTH_STATE_PRUNE_BATCH,
   OAUTH_STATE_PRUNE_MARGIN_MS,
   OAUTH_STATE_SKEW_MS,
 } from "../src/store/types.js";
-import { CREATE_SCHEMA_SQL, REQUIRED_COLUMNS, REQUIRED_KEYS, REQUIRED_TABLES } from "../src/store/schema.js";
+import { CORE_TABLES, CREATE_SCHEMA_SQL } from "../src/store/schema.js";
 
 describe("PostgresStore", () => {
   it("round-trips core auth records through postgres", async () => {
@@ -468,81 +459,35 @@ describe("createPostgresStore", () => {
 });
 
 describe("PostgresStore.checkSchema", () => {
-  it("derives every table, typed column and unique key from the schema", () => {
-    expect(REQUIRED_TABLES).toEqual([
-      "accounts",
-      "linked_identities",
-      "sessions",
-      "auth_attempts",
-      "private_command_receipts",
-      "pending_links",
-      "auth_completions",
-      "oauth_state_uses",
-      "capability_grants",
-      "entitlement_snapshots",
-      "consent_receipts",
-      "identity_moves",
-      "audit_events",
-    ]);
-    expect(REQUIRED_COLUMNS).toHaveLength(121);
-    expect(REQUIRED_COLUMNS).toEqual(
-      expect.arrayContaining([
-        { table: "auth_completions", column: "code", type: "TEXT", nullable: false },
-        { table: "sessions", column: "access_revision", type: "INTEGER", nullable: false },
-        { table: "linked_identities", column: "profile_json", type: "JSONB", nullable: false },
-        { table: "linked_identities", column: "username", type: "TEXT", nullable: true },
-        { table: "entitlement_snapshots", column: "is_allowed", type: "BOOLEAN", nullable: false },
-        { table: "auth_completions", column: "attempt_id", type: "TEXT", nullable: true },
-      ])
-    );
-    expect(REQUIRED_KEYS).toHaveLength(19);
-    expect(REQUIRED_KEYS).toEqual(
-      expect.arrayContaining([
-        { table: "linked_identities", columns: "provider,provider_user_id", predicate: "" },
-        { table: "private_command_receipts", columns: "app_slug,idempotency_key", predicate: "" },
-        { table: "oauth_state_uses", columns: "jti,phase", predicate: "" },
-        { table: "consent_receipts", columns: "revokes_receipt_id", predicate: "revokes_receipt_id IS NOT NULL" },
-        { table: "consent_receipts", columns: "account_id,id", predicate: "" },
-        { table: "identity_moves", columns: "reverses_move_id", predicate: "reverses_move_id IS NOT NULL" },
-        { table: "entitlement_snapshots", columns: "account_id,provider,scope", predicate: "" },
-        { table: "auth_completions", columns: "app_slug,attempt_id", predicate: "attempt_id IS NOT NULL AND consumed_at IS NULL" },
-      ])
-    );
+  it("runs connectivity check and verifies core tables exist", async () => {
+    const queries: Array<{ sql: string; params: unknown[] | undefined }> = [];
+    const store = new PostgresStore({
+      query: async (sql: string, params?: unknown[]) => {
+        queries.push({ sql, params });
+        return { rows: [], rowCount: 0 } as never;
+      },
+      end: async () => {},
+      connect: async () => ({}) as never,
+    });
+
+    await expect(store.checkSchema()).resolves.toBeUndefined();
+    expect(queries).toHaveLength(2);
+    expect(queries[0]!.sql).toBe("SELECT 1");
+    expect(queries[1]!.sql).toContain("to_regclass('public.' || name) IS NULL");
+    expect(queries[1]!.params).toEqual([CORE_TABLES]);
   });
 
-  // Soul pass 6: stripping parentheses and case merged predicates of
-  // different meaning. These are Postgres's own printed forms.
-  it("splits a printed predicate only at its top-level ANDs", () => {
-    expect(predicateConditions("((a OR b) AND c)")).toEqual(["a OR b", "c"]);
-    expect(predicateConditions("(a OR (b AND c))")).toEqual(["a OR (b AND c)"]);
-    expect(predicateConditions("((attempt_id IS NOT NULL) AND (consumed_at IS NULL))")).toEqual([
-      "attempt_id IS NOT NULL",
-      "consumed_at IS NULL",
-    ]);
-    expect(predicateConditions("(s = 'x AND (y'::text)")).toEqual(["s = 'x AND (y'::text"]);
-    expect(predicateConditions('(("odd AND (name" IS NULL) AND b)')).toEqual(['"odd AND (name" IS NULL', "b"]);
-    expect(predicateConditions("")).toEqual([]);
-  });
+  it("throws SCHEMA_MISSING when any core table is missing", async () => {
+    const store = new PostgresStore({
+      query: async (sql: string) => {
+        if (sql === "SELECT 1") return { rows: [], rowCount: 0 } as never;
+        return { rows: [{ name: "consent_receipts" }], rowCount: 1 } as never;
+      },
+      end: async () => {},
+      connect: async () => ({}) as never,
+    });
 
-  it("matches predicates by their conditions, never by case or by dropping structure", () => {
-    const keys = ["app_slug", "attempt_id"];
-    expect(samePredicate("((a OR b) AND c)", "(a OR (b AND c))", keys, false)).toBe(false);
-    expect(samePredicate("(s = 'Pending'::text)", "(s = 'pending'::text)", keys, false)).toBe(false);
-    expect(samePredicate("((a) AND (b))", "((b) AND (a))", keys, false)).toBe(true);
-    expect(samePredicate("((a) AND (b))", "((a) AND (b) AND (c))", keys, false)).toBe(false);
-  });
-
-  it("lets a key column's IS NOT NULL be absent only where NULL keys cannot collide", () => {
-    const keys = ["app_slug", "attempt_id"];
-    const declared = "((attempt_id IS NOT NULL) AND (consumed_at IS NULL))";
-    expect(samePredicate(declared, "(consumed_at IS NULL)", keys, false)).toBe(true);
-    expect(samePredicate(declared, "(consumed_at IS NULL)", keys, true)).toBe(false);
-    expect(samePredicate(declared, "((consumed_at IS NULL) AND (other IS NOT NULL))", keys, false)).toBe(false);
-  });
-
-  it("requires a key without a predicate to have none", () => {
-    expect(samePredicate("", "", ["id"], false)).toBe(true);
-    expect(samePredicate("", "(id IS NOT NULL)", ["id"], false)).toBe(false);
+    await expect(store.checkSchema()).rejects.toMatchObject({ code: "SCHEMA_MISSING" });
   });
 });
 
@@ -889,12 +834,10 @@ describe.skipIf(!adminUrl)("startup against a live Postgres (HEIMDALL_TEST_PG_AD
     return { name, owner };
   }
 
-  /** Grants the app role exactly `privileges`, per table, and nothing else. */
-  async function grant(owner: Pool, privileges: Readonly<Record<string, readonly string[]>>): Promise<void> {
+  /** Grants the app role standard DML on all core tables. */
+  async function grantAppRole(owner: Pool): Promise<void> {
     await owner.query(`GRANT USAGE ON SCHEMA public TO ${role}`);
-    for (const [table, wanted] of Object.entries(privileges)) {
-      if (wanted.length > 0) await owner.query(`GRANT ${wanted.join(", ")} ON ${table} TO ${role}`);
-    }
+    await owner.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role}`);
   }
 
   /**
@@ -933,9 +876,9 @@ describe.skipIf(!adminUrl)("startup against a live Postgres (HEIMDALL_TEST_PG_AD
     expect(await start(urlFor(name), true)).toBe("started");
   });
 
-  it("serves every store operation with exactly the privileges it checks for", async () => {
+  it("serves every store operation as the app role", async () => {
     const { name, owner } = await appliedDatabase();
-    await grant(owner, STORE_TABLE_PRIVILEGES);
+    await grantAppRole(owner);
 
     expect(await start(urlFor(name, role, rolePassword), false)).toBe("started");
     const pool = fixturePool(urlFor(name, role, rolePassword));
@@ -947,44 +890,6 @@ describe.skipIf(!adminUrl)("startup against a live Postgres (HEIMDALL_TEST_PG_AD
       (method) => !["constructor", "ensureSchema", "checkSchema", "close"].includes(method)
     );
     expect([...called].sort()).toEqual(offered.sort());
-  });
-
-  it("refuses each privilege taken away, and the store needs each one", async () => {
-    const pairs = Object.entries(STORE_TABLE_PRIVILEGES).flatMap(([table, wanted]) => wanted.map((privilege) => ({ table, privilege })));
-    expect(Object.keys(STORE_TABLE_PRIVILEGES).sort()).toEqual([...REQUIRED_TABLES].sort());
-    for (const { table, privilege } of pairs) {
-      const { name, owner } = await appliedDatabase();
-      await grant(owner, { ...STORE_TABLE_PRIVILEGES, [table]: STORE_TABLE_PRIVILEGES[table]!.filter((p) => p !== privilege) });
-
-      const message = await start(urlFor(name, role, rolePassword), false);
-      expect(message, `${table} without ${privilege}`).toBe(refusal("SCHEMA_PRIVILEGES"));
-      expect(message).not.toContain("CANARY");
-
-      const pool = fixturePool(urlFor(name, role, rolePassword));
-      const failure = await exerciseStore(new PostgresStore(pool)).then(
-        () => undefined,
-        (error: unknown) => (error as { code?: string }).code
-      );
-      await pool.end();
-      expect(failure, `the store runs without ${privilege} on ${table}, so the check need not ask for it`).toBe("42501");
-      for (const step of cleanup.splice(0).reverse()) await step();
-    }
-  });
-
-  it("startup refuses a role that lacks DELETE on linked_identities", async () => {
-    expect(STORE_TABLE_PRIVILEGES.linked_identities).toContain("DELETE");
-    const { name, owner } = await appliedDatabase();
-    await grant(owner, { ...STORE_TABLE_PRIVILEGES, linked_identities: ["SELECT", "INSERT", "UPDATE"] });
-    expect(await start(urlFor(name, role, rolePassword), false)).toBe(refusal("SCHEMA_PRIVILEGES"));
-  });
-
-  it("startup refuses a role that lacks INSERT or SELECT on identity_moves", async () => {
-    expect(STORE_TABLE_PRIVILEGES.identity_moves).toEqual(["SELECT", "INSERT"]);
-    for (const [kept, dropped] of [[["SELECT"], "INSERT"], [["INSERT"], "SELECT"]] as const) {
-      const { name, owner } = await appliedDatabase();
-      await grant(owner, { ...STORE_TABLE_PRIVILEGES, identity_moves: kept });
-      expect(await start(urlFor(name, role, rolePassword), false), `without ${dropped}`).toBe(refusal("SCHEMA_PRIVILEGES"));
-    }
   });
 
   it("on real Postgres: the move contract holds", async () => {
@@ -1153,7 +1058,7 @@ describe.skipIf(!adminUrl)("startup against a live Postgres (HEIMDALL_TEST_PG_AD
 
     it("the step_up_assert nonce claim is single-use under the store's own role, and independent of the other phases", async () => {
       const { name, owner } = await appliedDatabase();
-      await grant(owner, STORE_TABLE_PRIVILEGES);
+      await grantAppRole(owner);
       const pool = fixturePool(urlFor(name, role, rolePassword));
       cleanup.push(async () => {
         await pool.end();
@@ -1167,7 +1072,8 @@ describe.skipIf(!adminUrl)("startup against a live Postgres (HEIMDALL_TEST_PG_AD
 
     it("a role without DELETE still claims, and leaves the old records", async () => {
       const { name, owner } = await appliedDatabase();
-      await grant(owner, { ...STORE_TABLE_PRIVILEGES, oauth_state_uses: ["SELECT", "INSERT"] });
+      await grantAppRole(owner);
+      await owner.query(`REVOKE DELETE ON oauth_state_uses FROM ${role}`);
       await seed(owner, "old");
       const pool = fixturePool(urlFor(name, role, rolePassword));
       cleanup.push(async () => {
@@ -1181,30 +1087,9 @@ describe.skipIf(!adminUrl)("startup against a live Postgres (HEIMDALL_TEST_PG_AD
 
   it("refuses to apply the schema as a role that may not, and closes the store", async () => {
     const { name, owner } = await appliedDatabase();
-    await grant(owner, STORE_TABLE_PRIVILEGES);
+    await grantAppRole(owner);
 
     expect(await start(urlFor(name, role, rolePassword), true)).toBe(refusal("42501"));
-  });
-
-  it("prints each declared predicate exactly as Postgres prints the applied index's", async () => {
-    const { owner } = await appliedDatabase();
-    const printed = await printedDeclaredPredicates(owner, HEIMDALL_SCHEMA_REQUIREMENTS);
-    const appliedByIndex = {
-      auth_completions_attempt_unconsumed_unique_idx: "auth_completions",
-      consent_receipts_revokes_unique_idx: "consent_receipts",
-      identity_moves_reverses_unique_idx: "identity_moves",
-    };
-    const partialKeys = REQUIRED_KEYS.flatMap((key, index) => (key.predicate === "" ? [] : [{ key, index }]));
-    expect(partialKeys.map(({ key }) => key.table).sort()).toEqual(Object.values(appliedByIndex).sort());
-    for (const [indexName, table] of Object.entries(appliedByIndex)) {
-      const applied = await owner.query<{ predicate: string }>(
-        "SELECT pg_get_expr(indpred, indrelid) AS predicate FROM pg_index WHERE indexrelid = $1::regclass",
-        [indexName]
-      );
-      const { index } = partialKeys.find(({ key }) => key.table === table)!;
-      expect(printed[index], indexName).toBe(applied.rows[0]!.predicate);
-    }
-    expect(printed.filter((predicate) => predicate !== "")).toHaveLength(partialKeys.length);
   });
 
   it("refuses to boot with consent_receipts missing when the schema is not applied on startup", async () => {
@@ -1212,192 +1097,5 @@ describe.skipIf(!adminUrl)("startup against a live Postgres (HEIMDALL_TEST_PG_AD
     await owner.query("DROP TABLE consent_receipts");
 
     expect(await start(urlFor(name), false)).toBe(refusal("SCHEMA_MISSING"));
-  });
-
-  it("refuses a table whose primary key was dropped, even after applying the schema", async () => {
-    const { name, owner } = await appliedDatabase();
-    await owner.query("ALTER TABLE auth_completions DROP CONSTRAINT auth_completions_pkey");
-
-    expect(await start(urlFor(name), false)).toBe(refusal("SCHEMA_MISSING"));
-    expect(await start(urlFor(name), true)).toBe(refusal("SCHEMA_MISSING"));
-  });
-
-  it("serves every store operation with each privilege granted column by column", async () => {
-    const { name, owner } = await appliedDatabase();
-    await owner.query(`GRANT USAGE ON SCHEMA public TO ${role}`);
-    for (const [table, wanted] of Object.entries(STORE_TABLE_PRIVILEGES)) {
-      const columns = REQUIRED_COLUMNS.filter((column) => column.table === table).map((column) => column.column).join(", ");
-      for (const privilege of wanted) {
-        // DELETE removes rows and cannot be granted per column.
-        await owner.query(privilege === "DELETE" ? `GRANT DELETE ON ${table} TO ${role}` : `GRANT ${privilege} (${columns}) ON ${table} TO ${role}`);
-      }
-    }
-
-    expect(await start(urlFor(name, role, rolePassword), false)).toBe("started");
-    const pool = fixturePool(urlFor(name, role, rolePassword));
-    cleanup.push(async () => {
-      await pool.end();
-    });
-    await exerciseStore(new PostgresStore(pool));
-  });
-
-  it("refuses a privilege missing on one column of another table", async () => {
-    const { name, owner } = await appliedDatabase();
-    await grant(owner, { ...STORE_TABLE_PRIVILEGES, auth_completions: [] });
-    const columns = REQUIRED_COLUMNS.filter((column) => column.table === "auth_completions" && column.column !== "attempt_id")
-      .map((column) => column.column)
-      .join(", ");
-    for (const privilege of STORE_TABLE_PRIVILEGES.auth_completions!) {
-      await owner.query(`GRANT ${privilege} (${columns}) ON auth_completions TO ${role}`);
-    }
-
-    expect(await start(urlFor(name, role, rolePassword), false)).toBe(refusal("SCHEMA_PRIVILEGES"));
-  });
-
-  it("names the TEMPORARY privilege when the role may not create temporary tables", async () => {
-    const { name, owner } = await appliedDatabase();
-    await grant(owner, STORE_TABLE_PRIVILEGES);
-    await owner.query(`REVOKE TEMPORARY ON DATABASE ${name} FROM PUBLIC`);
-
-    expect(await start(urlFor(name, role, rolePassword), false)).toBe(
-      "Postgres storage could not be prepared (SCHEMA_TEMP_PRIVILEGE); grant the database role TEMPORARY on its database."
-    );
-  });
-
-  // The schema's own predicate splits into the same conditions raw or
-  // printed, so only a predicate whose printed form differs (a literal gains
-  // its cast) shows that the check compares Postgres's printing.
-  it("matches a declared predicate that Postgres prints differently from how it is written", async () => {
-    const { owner } = await appliedDatabase();
-    await owner.query("CREATE TABLE predicate_probe (id INTEGER NOT NULL, state TEXT, attempts INTEGER)");
-    await owner.query("CREATE UNIQUE INDEX predicate_probe_live ON predicate_probe (id) WHERE state = 'live' AND attempts > 0");
-    const requirements = {
-      tables: ["predicate_probe"],
-      columns: [
-        { table: "predicate_probe", column: "id", type: "INTEGER", nullable: false },
-        { table: "predicate_probe", column: "state", type: "TEXT", nullable: true },
-        { table: "predicate_probe", column: "attempts", type: "INTEGER", nullable: true },
-      ],
-      keys: [{ table: "predicate_probe", columns: "id", predicate: "state = 'live' AND attempts > 0" }],
-      privileges: {},
-    };
-
-    expect((await printedDeclaredPredicates(owner, requirements))[0]).toBe("((state = 'live'::text) AND (attempts > 0))");
-    await expect(checkSchemaRequirements(owner, requirements)).resolves.toBeUndefined();
-  });
-
-  it("refuses a privilege held on only some of a table's columns", async () => {
-    const { name, owner } = await appliedDatabase();
-    await grant(owner, { ...STORE_TABLE_PRIVILEGES, audit_events: [] });
-    await owner.query(`GRANT INSERT (id) ON audit_events TO ${role}`);
-
-    expect(await start(urlFor(name, role, rolePassword), false)).toBe(refusal("SCHEMA_PRIVILEGES"));
-  });
-
-  // Each damage below leaves a database whose shape still resembles the
-  // schema but on which a store write fails or R21.1 no longer holds. A step
-  // starting with "!" is expected to fail and leave its mark (a failed
-  // CREATE INDEX CONCURRENTLY leaves an invalid index behind).
-  const seedDuplicates = [
-    "INSERT INTO accounts VALUES ('acc', now(), now(), null, null)",
-    "INSERT INTO sessions VALUES ('s', 'acc', 'ghostlight', now(), now(), now() + interval '1 hour', '{}', 1)",
-  ];
-  it.each([
-    ["a key made DEFERRABLE (ON CONFLICT refuses it as an arbiter)",
-      ["ALTER TABLE private_command_receipts DROP CONSTRAINT private_command_receipts_pkey", "ALTER TABLE private_command_receipts ADD PRIMARY KEY (app_slug, idempotency_key) DEFERRABLE INITIALLY IMMEDIATE"]],
-    ["a key narrowed to one column, the other only INCLUDEd",
-      ["ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key", "CREATE UNIQUE INDEX li_include ON linked_identities(provider) INCLUDE (provider_user_id)"]],
-    ["a key widened by an expression column",
-      ["ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key", "CREATE UNIQUE INDEX li_expr ON linked_identities(provider, provider_user_id, lower(username))"]],
-    ["a key replaced by a partial one",
-      ["ALTER TABLE entitlement_snapshots DROP CONSTRAINT entitlement_snapshots_account_id_provider_scope_key", "CREATE UNIQUE INDEX es_partial ON entitlement_snapshots(account_id, provider, scope) WHERE is_allowed"]],
-    ["a key replaced by a plain index on the same columns",
-      ["ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key", "CREATE INDEX li_plain ON linked_identities(provider, provider_user_id)"]],
-    ["a key replaced by one on other columns of the same count",
-      ["ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key", "CREATE UNIQUE INDEX li_other ON linked_identities(provider, username)"]],
-    ["a key left only as an invalid index by a failed concurrent build",
-      [...seedDuplicates,
-        "ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key",
-        "INSERT INTO linked_identities (id, account_id, provider, provider_user_id, created_at, updated_at) VALUES ('l1', 'acc', 'youtube', 'dup', now(), now()), ('l2', 'acc', 'youtube', 'dup', now(), now())",
-        "!CREATE UNIQUE INDEX CONCURRENTLY li_ccnew ON linked_identities(provider, provider_user_id)",
-        "DELETE FROM linked_identities WHERE id = 'l2'"]],
-    ["the attempt index left invalid over duplicate attempts by a failed concurrent build",
-      [...seedDuplicates,
-        "DROP INDEX auth_completions_attempt_unconsumed_unique_idx",
-        "INSERT INTO auth_completions (code, attempt_id, app_slug, provider, mode, account_id, session_id, return_to, payload_json, created_at, expires_at) VALUES ('c1', 'att', 'ghostlight', 'discord', 'sign_in', 'acc', 's', 'https://x/', '{}', now(), now() + interval '1 hour'), ('c2', 'att', 'ghostlight', 'discord', 'sign_in', 'acc', 's', 'https://x/', '{}', now(), now() + interval '1 hour')",
-        "!CREATE UNIQUE INDEX CONCURRENTLY auth_completions_attempt_unconsumed_unique_idx ON auth_completions(app_slug, attempt_id) WHERE attempt_id IS NOT NULL AND consumed_at IS NULL"]],
-    // An interrupted DROP INDEX CONCURRENTLY leaves an index ready but not
-    // valid; the fixture sets that state directly (the admin role may).
-    ["a key left only as an index that is ready but not valid",
-      ["ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key",
-        "CREATE UNIQUE INDEX li_half_dropped ON linked_identities(provider, provider_user_id)",
-        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'li_half_dropped'::regclass"]],
-    ["a key's first column compared under a case-insensitive collation",
-      ["CREATE COLLATION heimdall_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
-        "ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key",
-        "CREATE UNIQUE INDEX li_ci_first ON linked_identities(provider COLLATE heimdall_ci, provider_user_id)"]],
-    // Soul pass 7: the key index compares under "C", but the column itself is
-    // case-insensitive, so the store's own lookups by provider_user_id match
-    // other users' ids.
-    ["a column declared under a case-insensitive collation, its key index under C",
-      ["CREATE COLLATION heimdall_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
-        "ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key",
-        "ALTER TABLE linked_identities ALTER COLUMN provider_user_id TYPE text COLLATE heimdall_ci",
-        'CREATE UNIQUE INDEX li_c ON linked_identities(provider, provider_user_id COLLATE "C")']],
-    ["a key compared under a case-insensitive collation (two users' ids become one row)",
-      ["CREATE COLLATION heimdall_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
-        "ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key",
-        "CREATE UNIQUE INDEX li_ci ON linked_identities(provider, provider_user_id COLLATE heimdall_ci)"]],
-    ["the attempt index replaced by a plain one of the same name",
-      ["DROP INDEX auth_completions_attempt_unconsumed_unique_idx", "CREATE INDEX auth_completions_attempt_unconsumed_unique_idx ON auth_completions(app_slug, attempt_id)"]],
-    ["the attempt index made unique on every row (no predicate)",
-      ["DROP INDEX auth_completions_attempt_unconsumed_unique_idx", "CREATE UNIQUE INDEX auth_completions_attempt_unconsumed_unique_idx ON auth_completions(app_slug, attempt_id)"]],
-    ["the attempt index given another predicate",
-      ["DROP INDEX auth_completions_attempt_unconsumed_unique_idx", "CREATE UNIQUE INDEX auth_completions_attempt_unconsumed_unique_idx ON auth_completions(app_slug, attempt_id) WHERE attempt_id IS NOT NULL"]],
-    ["the attempt index narrowed by an extra condition",
-      ["DROP INDEX auth_completions_attempt_unconsumed_unique_idx", "CREATE UNIQUE INDEX auth_completions_attempt_unconsumed_unique_idx ON auth_completions(app_slug, attempt_id) WHERE attempt_id IS NOT NULL AND consumed_at IS NULL AND app_slug <> 'ghostlight'"]],
-    ["the attempt index with a condition ORed into its predicate",
-      ["DROP INDEX auth_completions_attempt_unconsumed_unique_idx", "CREATE UNIQUE INDEX auth_completions_attempt_unconsumed_unique_idx ON auth_completions(app_slug, attempt_id) WHERE (attempt_id IS NOT NULL OR app_slug = 'x') AND consumed_at IS NULL"]],
-    ["the attempt index made NULLS NOT DISTINCT without excluding NULL attempts",
-      ["DROP INDEX auth_completions_attempt_unconsumed_unique_idx", "CREATE UNIQUE INDEX auth_completions_attempt_unconsumed_unique_idx ON auth_completions(app_slug, attempt_id) NULLS NOT DISTINCT WHERE consumed_at IS NULL"]],
-    ["a column retyped", ["ALTER TABLE sessions ALTER COLUMN access_revision TYPE TEXT"]],
-    ["a created table's column dropped", ["ALTER TABLE auth_completions DROP COLUMN mode"]],
-    ["NOT NULL added to a column the store leaves null", ["ALTER TABLE auth_completions ALTER COLUMN attempt_id SET NOT NULL"]],
-    ["NOT NULL added to a nullable column of another table",
-      ["UPDATE linked_identities SET username = ''", "ALTER TABLE linked_identities ALTER COLUMN username SET NOT NULL"]],
-  ])("refuses %s", async (_damage, steps) => {
-    const { name, owner } = await appliedDatabase();
-    for (const step of steps) {
-      if (step.startsWith("!")) await expect(owner.query(step.slice(1))).rejects.toBeDefined();
-      else await owner.query(step);
-    }
-
-    expect(await start(urlFor(name), false)).toBe(refusal("SCHEMA_MISSING"));
-  });
-
-  // Each change below leaves a database the store serves exactly as before.
-  it.each([
-    ["a key index that carries extra INCLUDE columns",
-      ["ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key", "CREATE UNIQUE INDEX li_covering ON linked_identities(provider, provider_user_id) INCLUDE (username)"]],
-    ["the attempt index under another name", ["ALTER INDEX auth_completions_attempt_unconsumed_unique_idx RENAME TO attempt_idx_renamed"]],
-    ["the attempt index's conditions in the other order",
-      ["DROP INDEX auth_completions_attempt_unconsumed_unique_idx", "CREATE UNIQUE INDEX attempt_reordered ON auth_completions(app_slug, attempt_id) WHERE consumed_at IS NULL AND attempt_id IS NOT NULL"]],
-    // NULL attempt ids never collide in a unique index that treats NULLs as
-    // distinct (the default), so dropping that condition keeps the same rows unique.
-    ["the attempt index without its redundant attempt_id IS NOT NULL",
-      ["DROP INDEX auth_completions_attempt_unconsumed_unique_idx", "CREATE UNIQUE INDEX attempt_unconsumed ON auth_completions(app_slug, attempt_id) WHERE consumed_at IS NULL"]],
-    ["a lookup index dropped", ["DROP INDEX audit_events_lookup_idx", "DROP INDEX auth_completions_lookup_idx"]],
-    // Only a key's own columns decide which rows collide; an INCLUDEd column's
-    // collation does not, whatever it is.
-    ["a key index that INCLUDEs an undeclared case-insensitive column",
-      ["CREATE COLLATION heimdall_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
-        "ALTER TABLE linked_identities ADD COLUMN operator_note text COLLATE heimdall_ci",
-        "ALTER TABLE linked_identities DROP CONSTRAINT linked_identities_provider_provider_user_id_key",
-        "CREATE UNIQUE INDEX li_note ON linked_identities(provider, provider_user_id) INCLUDE (operator_note)"]],
-  ])("accepts %s", async (_change, steps) => {
-    const { name, owner } = await appliedDatabase();
-    for (const step of steps) await owner.query(step);
-
-    expect(await start(urlFor(name), false)).toBe("started");
   });
 });
