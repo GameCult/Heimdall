@@ -49,6 +49,53 @@ export interface HeimdallConfig {
   providers: Record<Provider, ProviderClientConfig>;
 }
 
+/** Secret inputs read via `readSecretInput` (as `NAME_FILE` under Idunn, or legacy plaintext `NAME`). */
+export const SECRET_ENV_NAMES: readonly string[] = [
+  "GC_ACCESS_DATABASE_URL",
+  "GC_ACCESS_TOKEN_ENCRYPTION_KEY_BASE64",
+  "GC_ACCESS_BIFROST_PATRON_SUPPORT_SECRET",
+  ...providers.map((provider) => `GC_ACCESS_PROVIDER_${provider.toUpperCase()}_CLIENT_SECRET`),
+  ...appSlugs.map((appSlug) => `GC_ACCESS_APP_${appSlug.toUpperCase()}_SHARED_SECRET`),
+];
+
+const NON_SECRET_ENV_NAMES: readonly string[] = [
+  "HOST",
+  "PORT",
+  "GAMECULT_IDUNN_CANDIDATE_BIND",
+  "GAMECULT_IDUNN_PROCESS_WRITE_LEASE",
+  "GAMECULT_IDUNN_RUNTIME_BUNDLE",
+  "GC_ACCESS_BASE_URL",
+  "GC_ACCESS_ISSUER",
+  "GC_ACCESS_DATA_ROOT",
+  "GC_ACCESS_STORAGE_BACKEND",
+  "GC_ACCESS_PRIVATE_COMMAND_HOST",
+  "GC_ACCESS_PRIVATE_COMMAND_PORT",
+  "GC_ACCESS_CULTCACHE_PATH",
+  "GC_ACCESS_IDUNN_DAEMON",
+  "GC_ACCESS_IDUNN_RUDP_HEALTH",
+  "GC_ACCESS_IDUNN_HEALTH_CONTRACT",
+  "GC_ACCESS_PROVIDER_HEALTH_IDENTITY_PATH",
+  "GC_ACCESS_SESSION_TTL_SECONDS",
+  "GC_ACCESS_REFRESH_TTL_SECONDS",
+  "GC_ACCESS_STATE_TTL_SECONDS",
+  "GC_ACCESS_COMPLETION_TTL_SECONDS",
+  "GC_ACCESS_SIGNING_PRIVATE_KEY_BOOTSTRAP",
+  "GC_ACCESS_APPLY_SCHEMA_ON_STARTUP",
+  "GC_ACCESS_ODIN_CULTMESH_URI",
+  "GC_ACCESS_SIGNING_PRIVATE_KEY_PATH",
+  "GC_ACCESS_SIGNING_KEY_ID",
+  "GC_ACCESS_BIFROST_PATRON_SUPPORT_ENDPOINT",
+  ...providers.map((provider) => `GC_ACCESS_PROVIDER_${provider.toUpperCase()}_CLIENT_ID`),
+  ...appSlugs.map((appSlug) => `GC_ACCESS_APP_${appSlug.toUpperCase()}_BACKEND_CALLBACK_URLS`),
+  ...appSlugs.map((appSlug) => `GC_ACCESS_APP_${appSlug.toUpperCase()}_RUNTIME_IDS`),
+];
+
+/** Canonical environment variable names read by `loadConfig` (using `*_FILE` for secrets). */
+export const ENV_NAMES: readonly string[] = [
+  ...NON_SECRET_ENV_NAMES,
+  ...SECRET_ENV_NAMES.map((name) => `${name}_FILE`),
+];
+
 function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
