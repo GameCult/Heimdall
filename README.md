@@ -18,7 +18,6 @@ The point is painfully simple:
 - **Problem:** every GameCult app was rebuilding Discord/Patreon login glue. Heimdall centralizes identity authority and keeps app-domain data in the apps.
 - **Entry points:**
   - `src/index.ts` and `src/app.ts`: the Fastify service. `src/signing.ts` and `src/claims.ts` issue JWTs and serve `/.well-known/jwks.json`; `src/oauth.ts` and `src/providers.ts` own provider flows.
-  - `src/verifier.ts`: the local verifier helper an app backend imports to validate Heimdall JWTs without phoning home.
   - `src/odin-publication.ts` and `plugins/gamecult.heimdall.access`: the redacted Odin/Eve provider advertisement and the `gamecult.heimdall.access` plugin (`docs/eve-access-plugin.md`).
   - `docs/architecture.md`, `docs/service-contract.md`, `docs/verse-service-contract.md`, `docs/app-profiles/`: the contracts.
   - `pnpm install`, `pnpm dev`, `pnpm test` (see Dev Commands).
@@ -47,10 +46,8 @@ Landed right now:
 - AES-256-GCM sealing for managed provider tokens at rest
 - a one-time browser completion exchange kept as fallback for opener
   `postMessage` handoff
-- app profile surfaces for Repixelizer, StreamPixels, and Spotiverse
-- signed claim issuance for app-local verification experiments
-- a local verifier helper in `src/verifier.ts` so app backends can validate
-  Heimdall JWTs without phoning home on every guarded request
+- app profile surfaces for Repixelizer, StreamPixels, Bifrost, and Ghostlight
+- signed claim issuance for app-local verification against `/.well-known/jwks.json`
 - a read-only Odin/Eve provider advertisement export that names redacted
   CultCache witness document shapes and paths without touching live secrets
 - a daemon-owned CultCache boundary witness at `GC_ACCESS_CULTCACHE_PATH`
@@ -84,9 +81,9 @@ Canonical docs:
 - `docs/verse-service-contract.md`
 - `docs/app-profiles/repixelizer.md`
 - `docs/app-profiles/streampixels.md`
-- `docs/app-profiles/spotiverse.md`
-- `state/map.yaml`
-- `notes/fresh-workspace-handoff.md`
+- `docs/app-profiles/bifrost.md`
+- `docs/app-profiles/ghostlight.md`
+- `docs/app-profiles/spotiverse.md` (retired restore spec)
 
 ## Dev Commands
 

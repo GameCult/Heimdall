@@ -374,10 +374,9 @@ for: only a strong proof whose method the profile lists as an account proof
 covers the whole account; any other proof covers the one login in
 `auth_identity_id`. The
 asserted route trusts the calling app and is bounded by the app secret, a live
-bearer for that app, the method allowlist, a nonce claimed once per session
+bearer for that app, the method allowlist, and a nonce claimed once per session
 through `claimOAuthStateUse` (phase `step_up_assert`, no new table or grant;
-retained to the session expiry as of the claim, which a refresh may slide past),
-and in-process fixed-window limits (`src/fixed-window.ts`).
+retained to the session expiry as of the claim, which a refresh may slide past).
 
 ### Three nested guards
 

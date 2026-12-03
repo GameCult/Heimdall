@@ -912,26 +912,20 @@ Important behavior:
 - app-local binding, diagnostics, subscription setup, and runtime behavior stay
   app-owned
 
-### Reference local verifier seam
+### Local verification seam
 
 Purpose:
 
-- give app backends a tiny local verification helper instead of encouraging
-  per-request Heimdall callbacks
+- let app backends verify Heimdall Ed25519 JWTs locally against `/.well-known/jwks.json`
+  instead of calling Heimdall on every guarded request
 
-Current reference helper:
+Expected verifier contract:
 
-- `src/verifier.ts`
-
-Current helper contract:
-
-- build the verifier once from Heimdall `issuer`, app slug, and JWKS
+- fetch and cache Heimdall's JWKS by `kid`, bound to Heimdall `issuer` and app slug
 - verify Ed25519 signature locally by `kid`
 - reject wrong `iss`, wrong `aud`, malformed claim shape, `nbf` violations,
   and expired tokens
 - accept a small clock-skew window for normal same-host reality
-
-This is a reference seam, not a magical shared middleware product yet.
 
 ## Access claim shape
 

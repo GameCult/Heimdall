@@ -475,6 +475,11 @@ describe("PostgresStore.checkSchema", () => {
     expect(queries[0]!.sql).toBe("SELECT 1");
     expect(queries[1]!.sql).toContain("to_regclass('public.' || name) IS NULL");
     expect(queries[1]!.params).toEqual([CORE_TABLES]);
+    const declaredTables = Array.from(
+      CREATE_SCHEMA_SQL.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g),
+      (m) => m[1]!,
+    );
+    expect([...CORE_TABLES].sort()).toEqual([...declaredTables].sort());
   });
 
   it("throws SCHEMA_MISSING when any core table is missing", async () => {
