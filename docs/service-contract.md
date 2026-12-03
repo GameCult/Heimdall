@@ -83,7 +83,8 @@ Current app slugs:
 
 - `repixelizer`
 - `streampixels`
-- `spotiverse`
+- `bifrost`
+- `ghostlight`
 
 Profile fields:
 
