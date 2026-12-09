@@ -139,8 +139,8 @@ async function signInWithDiscord(app: FastifyInstance, providerUserId = "discord
   return { accessToken: body.accessToken as string, accountId: body.account.id as string };
 }
 
-async function build(store = new InMemoryStore(), discordUser = "discord-1") {
-  const app = await buildApp({ config: config(), store, oauthRuntimes: { discord: discordRuntime(discordUser, "Person") } });
+async function build(store = new InMemoryStore(), discordUser = "discord-1", discordName = "Person") {
+  const app = await buildApp({ config: config(), store, oauthRuntimes: { discord: discordRuntime(discordUser, discordName) } });
   apps.push(app);
   return { app, store };
 }
@@ -278,6 +278,26 @@ describe("Google as a Heimdall OIDC provider", () => {
     expect(done.statusCode).toBe(201);
     expect(done.json().account.id).toBe(accountId);
     expect(accountCount(store)).toBe(1);
+  });
+
+  it("preserves an existing account displayName when re-signing in via Google with a different name", async () => {
+    const { app, store } = await build(new InMemoryStore(), "discord-1", "Deru Vens");
+    const { accessToken, accountId } = await signInWithDiscord(app);
+    await linkGoogle(app, accessToken, { name: "Old Legal Name" });
+
+    const signIn = await startGoogle(app, undefined, "sign_in");
+    expect(signIn.statusCode).toBe(201);
+    const signInFlow = await launchWithRedirect(app, signIn.json());
+    const signInUrl = signInFlow.url;
+    fakeGoogle({ nonceFrom: () => signInUrl.searchParams.get("nonce") ?? undefined, claims: { name: "Old Legal Name" } });
+    const done = await callbackGoogle(app, signInFlow);
+
+    expect(done.statusCode).toBe(201);
+    expect(done.json().account.id).toBe(accountId);
+    expect(done.json().account.displayName).toBe("Deru Vens");
+    expect((await store.findAccountById(accountId))?.displayName).toBe("Deru Vens");
+    expect((await store.findStoredLinkedIdentity("google", "g-sub-1"))?.displayName).toBe("Old Legal Name");
+    expect(decodeJwt(done.json().accessToken as string).payload.display_name).toBe("Deru Vens");
   });
 
   it("refuses a link start whose named initiator is not the bearer's account", async () => {

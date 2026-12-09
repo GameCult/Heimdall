@@ -276,6 +276,41 @@ describe.each(unlinkStores)("linked_identities writes, %s", (_name, make) => {
   });
 });
 
+describe.each(unlinkStores)("touchAccount displayName preservation, %s", (_name, make) => {
+  const createdAt = "2026-12-09T12:00:00.000Z";
+  const later = "2026-12-09T13:00:00.000Z";
+
+  it("preserves an existing non-empty displayName when called with a new displayName", async () => {
+    const store = await make();
+    const account = await store.createAccount({
+      createdAt,
+      lastSeenAt: createdAt,
+      displayName: "Deru Vens",
+    });
+
+    await store.touchAccount(account.id, later, { displayName: "Old Legal Name" });
+
+    const found = await store.findAccountById(account.id);
+    expect(found?.displayName).toBe("Deru Vens");
+    expect(new Date(found!.lastSeenAt).toISOString()).toBe(later);
+  });
+
+  it("seeds displayName once when the account has no displayName or an empty displayName", async () => {
+    const store = await make();
+    const withoutName = await store.createAccount({ createdAt, lastSeenAt: createdAt });
+    const withEmptyName = await store.createAccount({ createdAt, lastSeenAt: createdAt, displayName: "" });
+
+    await store.touchAccount(withoutName.id, later, { displayName: "Seeded Name" });
+    await store.touchAccount(withEmptyName.id, later, { displayName: "Seeded From Empty" });
+
+    expect((await store.findAccountById(withoutName.id))?.displayName).toBe("Seeded Name");
+    expect((await store.findAccountById(withEmptyName.id))?.displayName).toBe("Seeded From Empty");
+
+    await store.touchAccount(withoutName.id, "2026-12-09T14:00:00.000Z", { displayName: "Overwrite Attempt" });
+    expect((await store.findAccountById(withoutName.id))?.displayName).toBe("Seeded Name");
+  });
+});
+
 describe("consent_receipts foreign key", () => {
   it("a revocation names a receipt of its own account: the schema says so and the memory store enforces it", async () => {
     expect(CREATE_SCHEMA_SQL).toContain("FOREIGN KEY (revokes_receipt_id, account_id) REFERENCES consent_receipts(id, account_id)");
@@ -517,7 +552,7 @@ async function exerciseStore(store: PostgresStore): Promise<Set<string>> {
   const later = "2999-01-01T00:00:00.000Z";
   const account = await s.createAccount({ createdAt: now, lastSeenAt: now, displayName: "Probe" });
   await s.touchAccount(account.id, now, { displayName: "Probe 2" });
-  await s.findAccountById(account.id);
+  expect((await s.findAccountById(account.id))?.displayName).toBe("Probe");
   const identity = {
     accountId: account.id,
     provider: "discord" as const,

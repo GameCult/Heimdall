@@ -103,7 +103,7 @@ export class InMemoryStore implements HeimdallStore {
     }
 
     account.lastSeenAt = at;
-    if (updates?.displayName) {
+    if (updates?.displayName && !account.displayName) {
       account.displayName = updates.displayName;
     }
     if (updates?.primaryEmail) {
