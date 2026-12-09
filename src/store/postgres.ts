@@ -453,7 +453,7 @@ export class PostgresStore implements HeimdallStore {
       `
       UPDATE accounts
       SET last_seen_at = $2,
-          display_name = COALESCE(NULLIF(display_name, ''), $3),
+          display_name = CASE WHEN display_name IS NULL OR display_name = '' THEN $3 ELSE display_name END,
           primary_email = COALESCE($4, primary_email)
       WHERE id = $1
       `,
